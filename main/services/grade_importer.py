@@ -6,7 +6,7 @@ import openpyxl
 from django.db import transaction
 
 from main.models import Assessment, Student, StudentGrade
-
+from main.services.analytics import mark_courses_stale
 
 class GradeImporterService:
     STUDENT_NUMBER_HEADERS = ("student number", "student id", "ogrenci no", "id")
@@ -152,6 +152,8 @@ class GradeImporterService:
                 StudentGrade.objects.bulk_create(grades_to_create)
             if grades_to_update:
                 StudentGrade.objects.bulk_update(grades_to_update, ["score"])
+            # bulk_create/bulk_update send no signals, so mark the course here.
+            mark_courses_stale([assessment.course_id])
 
         return {
             "success": True,

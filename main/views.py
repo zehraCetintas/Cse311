@@ -768,6 +768,11 @@ def head_dashboard(request):
         course_audit.sort(key=lambda item: item["student_count"])
 
     po_labels = [f"PO{number}" for number in range(1, 12)]
+    # PO scores are read from the precomputed summary table (services/analytics.py)
+    # instead of being recalculated student by student on every page load.
+    student_po_scores = analytics_service.overall_scores_from_summary(
+        [course.pk for course in courses]
+    )
     po_score_totals = {label: 0.0 for label in po_labels}
     po_student_counts = {label: 0 for label in po_labels}
     students_with_grades = Student.objects.filter(
