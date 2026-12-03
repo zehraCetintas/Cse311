@@ -735,55 +735,18 @@ def head_dashboard(request):
         )
 
     po_labels = [f"PO{number}" for number in range(1, 12)]
+    # PO scores are read from the precomputed summary table (services/analytics.py)
+    # instead of being recalculated student by student on every page load.
+    student_po_scores = analytics_service.overall_scores_from_summary(
+        [course.pk for course in courses]
+    )
     po_score_totals = {label: 0.0 for label in po_labels}
     po_student_counts = {label: 0 for label in po_labels}
-    students_with_grades = Student.objects.filter(
-        grades__isnull=False
-    ).distinct()
-    outcome_mappings = LOToPO.objects.filter(
-        learning_outcome__course_id__in=[course.pk for course in courses],
-        program_outcome__code__in=po_labels,
-    ).select_related("learning_outcome", "program_outcome")
-    mappings_by_course = {}
-    for mapping in outcome_mappings:
-        mappings_by_course.setdefault(mapping.learning_outcome.course_id, []).append(
-            mapping
-        )
-    courses_by_id = {course.pk: course for course in courses}
-
-    for student in students_with_grades:
-        grades = StudentGrade.objects.filter(student=student).select_related(
-            "assessment"
-        )
-        student_course_ids = {
-            grade.assessment.course_id
-            for grade in grades
-            if grade.assessment.course_id in mappings_by_course
-        }
-        weighted_totals = {label: 0.0 for label in po_labels}
-        total_weights = {label: 0.0 for label in po_labels}
-        for course_id in student_course_ids:
-            course = courses_by_id[course_id]
-            lo_scores = POCalculator.calculate_student_lo_scores(student, course)
-            course_po_scores = POCalculator.calculate_student_po_scores_for_course(
-                student, course
-            )
-            for mapping in mappings_by_course[course_id]:
-                if lo_scores.get(mapping.learning_outcome.code) is None:
-                    continue
-                po_code = mapping.program_outcome.code
-                course_po_score = course_po_scores.get(po_code)
-                if course_po_score is None:
-                    continue
-                weighted_totals[po_code] += course_po_score * mapping.weight
-                total_weights[po_code] += mapping.weight
-
-        for po_code in po_labels:
-            if total_weights[po_code]:
-                po_score_totals[po_code] += (
-                    weighted_totals[po_code] / total_weights[po_code]
-                )
-                po_student_counts[po_code] += 1
+    for po_scores in student_po_scores.values():
+        for label in po_labels:
+            if label in po_scores:
+                po_score_totals[label] += po_scores[label]
+                po_student_counts[label] += 1
 
     po_averages = [
         round(po_score_totals[label] / po_student_counts[label], 2)
