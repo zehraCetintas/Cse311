@@ -668,6 +668,7 @@ def update_profile_picture(request):
 
 
 @login_required
+
 def head_dashboard(request):
     if (
         request.user.role != User.Role.HEAD_OF_FACULTY
@@ -686,11 +687,28 @@ def head_dashboard(request):
     search_query = request.GET.get("q", "").strip()
     if search_query:
         courses = [
-            course for course in courses
-            if search_query.lower() in course.code.lower() or search_query.lower() in course.title.lower()
+            course
+            for course in courses
+            if search_query.lower() in course.code.lower()
+            or search_query.lower() in course.title.lower()
         ]
+
+    instructor_filter = request.GET.get("instructor", "").strip()
+    status_filter = request.GET.get("status", "").strip()
+    sort_by = request.GET.get("sort", "code_asc").strip()
+
     course_audit = []
     for course in courses:
+        if instructor_filter == "unassigned" and course.instructor is not None:
+            continue
+        if (
+            instructor_filter
+            and instructor_filter != "unassigned"
+            and instructor_filter.isdecimal()
+            and course.instructor_id != int(instructor_filter)
+        ):
+            continue
+
         assessments = BolognaScraperService.deduplicate_assessments(
             assessment
             for assessment in course.assessments.all()
@@ -704,6 +722,20 @@ def head_dashboard(request):
             .count()
         )
         compliant = isclose(total_weight, 100, abs_tol=0.01)
+
+        if compliant:
+            status_code = "compliant"
+            status_label = "Compliant"
+        elif assessments:
+            status_code = "incomplete"
+            status_label = "Incomplete assessment weights"
+        else:
+            status_code = "unconfigured"
+            status_label = "No assessments configured"
+
+        if status_filter and status_filter != status_code:
+            continue
+
         course_audit.append(
             {
                 "course": course,
@@ -724,15 +756,16 @@ def head_dashboard(request):
                 "assessment_total_weight": total_weight,
                 "assessment_weight_is_valid": compliant,
                 "student_count": student_count,
-                "status": (
-                    "Compliant"
-                    if compliant
-                    else "Incomplete assessment weights"
-                    if assessments
-                    else "No assessments configured"
-                ),
+                "status": status_label,
             }
         )
+
+    if sort_by == "code_desc":
+        course_audit.sort(key=lambda item: item["course"].code, reverse=True)
+    elif sort_by == "students_desc":
+        course_audit.sort(key=lambda item: item["student_count"], reverse=True)
+    elif sort_by == "students_asc":
+        course_audit.sort(key=lambda item: item["student_count"])
 
     po_labels = [f"PO{number}" for number in range(1, 12)]
     po_score_totals = {label: 0.0 for label in po_labels}
@@ -741,8 +774,8 @@ def head_dashboard(request):
         grades__isnull=False
     ).distinct()
     outcome_mappings = LOToPO.objects.filter(
-        learning_outcome__course_id__in=[course.pk for course in courses],
-        program_outcome__code__in=po_labels,
+        learning_outcome_course_id_in=[course.pk for course in courses],
+        program_outcome_code_in=po_labels,
     ).select_related("learning_outcome", "program_outcome")
     mappings_by_course = {}
     for mapping in outcome_mappings:
@@ -819,7 +852,6 @@ def head_dashboard(request):
         if overall_scores
         else None
     )
-
     return render(
         request,
         "faculty_head/dashboard.html",
