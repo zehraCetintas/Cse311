@@ -5,7 +5,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 from main.models import LOToPO, ProgramOutcome
-
+from main.services.analytics import mark_courses_stale
 
 STANDARD_PO_CODES = tuple(f"PO{number}" for number in range(1, 12))
 MAX_MATCHED_POS = 2
@@ -157,5 +157,7 @@ def map_course_los_to_pos(course):
                 }
                 for program_outcome, weight in normalized_scores
             ]
+        # bulk_create sends no signals, so mark the course here.
+        mark_courses_stale([course.pk])
 
     return mapping_results
