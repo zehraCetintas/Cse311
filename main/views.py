@@ -768,16 +768,23 @@ def head_dashboard(request):
         course_audit.sort(key=lambda item: item["student_count"])
 
     po_labels = [f"PO{number}" for number in range(1, 12)]
-    # PO scores are read from the precomputed summary table (services/analytics.py)
-    # instead of being recalculated student by student on every page load.
     po_score_totals = {label: 0.0 for label in po_labels}
     po_student_counts = {label: 0 for label in po_labels}
     students_with_grades = Student.objects.filter(
         grades__isnull=False
     ).distinct()
+
+    course_lo_ids = [
+        lo.id
+        for course in courses
+        for lo in course.learning_outcomes.all()
+    ]
+    po_ids = list(
+        ProgramOutcome.objects.filter(code__in=po_labels).values_list("id", flat=True)
+    )
     outcome_mappings = LOToPO.objects.filter(
-        learning_outcome__course_id__in=[course.pk for course in courses],
-        program_outcome__code__in=po_labels,
+        learning_outcome_id__in=course_lo_ids,
+        program_outcome_id__in=po_ids,
     ).select_related("learning_outcome", "program_outcome")
     mappings_by_course = {}
     for mapping in outcome_mappings:
@@ -785,7 +792,6 @@ def head_dashboard(request):
             mapping
         )
     courses_by_id = {course.pk: course for course in courses}
-
     for student in students_with_grades:
         grades = StudentGrade.objects.filter(student=student).select_related(
             "assessment"
@@ -873,10 +879,12 @@ def head_dashboard(request):
             "instructors": User.objects.filter(
                 role=User.Role.INSTRUCTOR, is_active=True
             ).order_by("first_name", "last_name", "username"),
+            "search_query": search_query,
+            "instructor_filter": instructor_filter,
+            "status_filter": status_filter,
+            "sort_by": sort_by,
         },
     )
-
-
 @login_required
 @require_POST
 def recalculate_course_po_mappings(request, course_id):
