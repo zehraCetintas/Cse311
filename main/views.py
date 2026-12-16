@@ -12,7 +12,7 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth import authenticate, login
 from django.views.decorators.http import require_POST
 from django.core.validators import validate_email
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.http import HttpResponse, HttpResponseForbidden, HttpResponseNotAllowed
 from django.db.models import Value
@@ -89,7 +89,15 @@ def login_view(request):
                 request, username=username, password=password
             )
             if user is None:
-                messages.error(request, "The number or password is incorrect.")
+                pending = _pending_instructors().filter(username=username).first()
+                if pending is not None and pending.check_password(password):
+                    messages.error(
+                        request,
+                        "Your instructor account is waiting for approval "
+                        "by the head of department.",
+                    )
+                else:
+                    messages.error(request, "The number or password is incorrect.")
             elif not user.is_active:
                 messages.error(request, "This account is inactive.")
             else:
@@ -172,6 +180,13 @@ def reset_password(request):
     )
 
 
+def _pending_instructors():
+    """Instructor registrations the head of department has not approved yet."""
+    return User.objects.filter(
+        role=User.Role.INSTRUCTOR, is_active=False, last_login__isnull=True
+    )
+
+
 def _generate_temporary_password():
     required_chars = (
         secrets.choice(string.ascii_uppercase),
@@ -229,7 +244,9 @@ def register_student(request):
                     first_name=first_name,
                     last_name=last_name,
                     role=role,
-                    is_active=True,
+                    # Instructor accounts can see student grades, so they
+                    # stay inactive until a head of faculty approves them.
+                    is_active=role == User.Role.STUDENT,
                 )
                 user.set_password(temporary_password)
                 user.save()
@@ -248,7 +265,8 @@ def register_student(request):
         if role == User.Role.INSTRUCTOR:
             messages.success(
                 request,
-                "Instructor Registration Successful! "
+                "Instructor registration received! You can log in after the "
+                "head of department approves your account. "
                 f"Staff Number: {student_number}, "
                 f"Temporary Password: {temporary_password}.",
             )
@@ -573,6 +591,36 @@ def assign_course_instructor(request):
     return redirect("head_dashboard")
 
 
+def _require_head(user, action):
+    if user.role != User.Role.HEAD_OF_FACULTY and not user.is_superuser:
+        raise PermissionDenied(f"Only heads of faculty can {action}.")
+
+
+@login_required
+@require_POST
+def approve_instructor(request, user_id):
+    _require_head(request.user, "approve instructor accounts")
+    instructor = get_object_or_404(_pending_instructors(), pk=user_id)
+    instructor.is_active = True
+    instructor.save(update_fields=["is_active"])
+    messages.success(
+        request,
+        f"{instructor.get_full_name() or instructor.username} can now log in as an instructor.",
+    )
+    return redirect("head_dashboard")
+
+
+@login_required
+@require_POST
+def reject_instructor(request, user_id):
+    _require_head(request.user, "reject instructor accounts")
+    instructor = get_object_or_404(_pending_instructors(), pk=user_id)
+    name = instructor.get_full_name() or instructor.username
+    instructor.delete()
+    messages.success(request, f"The instructor registration of {name} was rejected.")
+    return redirect("head_dashboard")
+
+
 @instructor_required
 def upload_grades(request):
     course_id = _submitted_course_id(request)
@@ -648,13 +696,22 @@ def student_dashboard(request):
         User.Role.HEAD_OF_FACULTY,
         User.Role.INSTRUCTOR,
     ):
+        visible_students = Student.objects.all()
+        if request.user.role == User.Role.INSTRUCTOR:
+            # Instructors only see students who take or took their courses.
+            visible_students = (
+                visible_students.filter(enrolled_courses__instructor=request.user)
+                | visible_students.filter(
+                    grades__assessment__course__instructor=request.user
+                )
+            ).distinct()
         student_id = request.GET.get("student_id")
         if not student_id:
             return render(
                 request,
                 "student/dashboard.html",
                 {
-                    "students": Student.objects.order_by(
+                    "students": visible_students.order_by(
                         "last_name", "first_name", "student_number"
                     ),
                     "selected_student": None,
@@ -666,7 +723,7 @@ def student_dashboard(request):
                     "learning_outcomes": [],
                 },
             )
-        student = get_object_or_404(Student, pk=student_id)
+        student = get_object_or_404(visible_students, pk=student_id)
     else:
         return HttpResponseForbidden(
             "Only students, instructors, and heads of faculty can access this page."
@@ -680,6 +737,9 @@ def student_dashboard(request):
     course_ids = set(student.enrolled_courses.values_list("pk", flat=True))
     course_ids.update(grade.assessment.course_id for grade in grade_rows)
     courses = list(_available_courses().filter(pk__in=course_ids))
+    if request.user.role == User.Role.INSTRUCTOR:
+        # An instructor sees the student's results in their own courses only.
+        courses = [course for course in courses if course.instructor_id == request.user.pk]
     course_ids = {course.pk for course in courses}
     course_breakdowns = []
     course_lo_scores = {}
@@ -1113,6 +1173,7 @@ def head_dashboard(request):
             "instructors": User.objects.filter(
                 role=User.Role.INSTRUCTOR, is_active=True
             ).order_by("first_name", "last_name", "username"),
+            "pending_instructors": _pending_instructors().order_by("date_joined"),
             "search_query": search_query,
             "instructor_filter": instructor_filter,
             "status_filter": status_filter,
