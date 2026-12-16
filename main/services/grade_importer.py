@@ -90,6 +90,7 @@ class GradeImporterService:
         grades_to_create = []
         grades_to_update = []
         errors = []
+        first_row_by_student = {}  # student id -> row where the student first appeared
 
         for row_number, row in enumerate(rows, start=header_row + 1):
             raw_student_number = (GradeImporterService._cell(row, student_number_column)
@@ -136,6 +137,15 @@ class GradeImporterService:
                 continue
             if student is None:
                 continue
+            # The same student twice would either crash on the unique
+            # (student, assessment) constraint or silently keep the last row.
+            if student.id in first_row_by_student:
+                errors.append(
+                    f"Row {row_number}: Student '{student.student_number}' appears more than once "
+                    f"in the file (first on row {first_row_by_student[student.id]})."
+                )
+                continue
+            first_row_by_student[student.id] = row_number
 
             if student.id in existing_grades:
                 grade_record = existing_grades[student.id]
