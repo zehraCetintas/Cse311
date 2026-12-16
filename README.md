@@ -15,22 +15,51 @@ score = Σ (weight × score) ÷ Σ weights
 
 ## Features
 
-- **Role-based dashboards** for the head of faculty, instructors and students, with login, registration and profile pictures
+Each role has its own dashboard. After logging in, every user is sent to the right one.
+
+**Head of faculty** (`/faculty-head/`)
+
+- Department PO achievement chart, and an accreditation warning for POs whose department average is below 50%
+- Course table with search, instructor and status filters, and sorting
+- Assign or unassign the instructor of each course
+- Import courses from an Acıbadem Bologna (OBS) syllabus URL
+- Recalculate the LO-PO weights of a course
+- PO detail page showing how each course contributes to one PO (for example `/faculty-head/po/PO1/`), with a "curriculum gap" warning when no course is mapped to that PO
+- Course outcome report download (Excel)
+
+**Instructor** (`/instructor/`)
+
+- Assessment-to-LO weight matrix: the weights of each assessment must add up to 100%
+- Bulk grade upload from Excel (see [Grade files](#grade-files))
+- Course outcome report download (Excel): LO/PO scores, achievement rates and at-risk students
+
+**Student** (`/student/`)
+
+- Dashboard with LO scores per course and a PO radar chart
+- Grades page and Program Outcomes page
+- Course enrollment: enroll in or drop courses (`/student/enrollment/`)
+
+**Everyone**
+
+- Login with a simple math question (CAPTCHA)
+- Self-registration: the system gives a login number and a temporary password
+- Password reset and profile pictures
+
+**Behind the scenes**
+
 - **11 official Program Outcomes** of the department, loaded with one command
 - **PO calculation engine:** assessment → LO → PO weighted averages
 - **Bologna scraper:** imports courses, learning outcomes and assessment weights from Acıbadem OBS
 - **Automatic LO-PO matching** with TF-IDF text similarity
-- **PO analytics:** per-course breakdown of each PO and warnings for POs no course covers
-- **Bulk grade import** from Excel (.xlsx), all-or-nothing in a single transaction
-- **Course outcome report** exported as Excel (LO/PO scores, achievement rates, at-risk students)
+- **Program courses only:** courses whose code starts with `ACU`, `MED` or `EMED`, and the courses in the fixed `EXCLUDED_COURSE_CODES` list, are not Computer Engineering program courses. They are left out of the dashboards and of course enrollment.
 - **Demo data generator** for development and demos
 
 ## Tech stack
 
 - Python 3.13, Django 6.1
 - SQLite (development)
-- Bootstrap 5 (UI)
-- openpyxl, requests, BeautifulSoup, scikit-learn
+- Bootstrap 5, Font Awesome and Chart.js (UI)
+- openpyxl, requests, BeautifulSoup, scikit-learn, Pillow
 - GitHub Actions CI with ruff and coverage
 
 ## Getting started
@@ -77,6 +106,20 @@ Deployment-specific settings are read from environment variables, or from a `.en
 - Only demo data is touched: demo students have numbers starting with `9`, demo courses belong to the demo instructors. If a real course with the same code already exists, the command stops without changing anything.
 - Options: `--students 200` (more students), `--seed 42` (different data), `--clear` (delete demo data only).
 
+## Grade files
+
+On the instructor dashboard, choose a course and one of its assessments, then upload an Excel (`.xlsx`) file. The first sheet needs a header row with a student column and a grade column. Headers are matched loosely: upper or lower case and Turkish letters do not matter.
+
+| Column | Accepted headers |
+|---|---|
+| Student | `Student Number`, `Student ID`, `Student No`, `Öğrenci No` or `ID`; or a name column: `Full Name`, `Student Name` or `Name` |
+| Grade | `Grade`, `Score`, `Not` or `Puan` |
+
+- Grades must be numbers from 0 to 100.
+- Each row must match a student enrolled in the course: by student number first, then by full name.
+- Empty rows are skipped. Uploading a file again updates the grades that already exist.
+- **All or nothing:** if any row has an error, no grade is saved and the page lists the errors with their row numbers.
+
 ## Useful commands
 
 | Command | What it does |
@@ -86,6 +129,8 @@ Deployment-specific settings are read from environment variables, or from a `.en
 | `python manage.py scraper_course <url> [--course-code "CSE 311"]` | Imports a course syllabus from an Acıbadem Bologna (OBS) URL |
 | `python manage.py recalculate_lo_po_weights` | Recalculates LO-PO weights (TF-IDF matcher) for all courses |
 | `python manage.py export_course_report "CSE 311" [--threshold 60] [--output report.xlsx]` | Exports a course outcome report as Excel (also downloadable from the instructor and head of faculty dashboards) |
+| `python manage.py delete_excluded_courses [--dry-run]` | Deletes the courses in the `EXCLUDED_COURSE_CODES` list and their data; `--dry-run` only lists them |
+| `python manage.py createsuperuser` | Creates an admin account. Superusers always get the head of faculty role and can also use `/admin/` |
 | `python manage.py test` | Runs the test suite |
 
 ## Working on the project
@@ -94,7 +139,7 @@ We use a feature-branch workflow:
 
 - `main`: stable code
 - `development`: integration branch; features are merged here first
-- `feature/<name>`: one branch per feature, created from `development`
+- `feature/<name>` or `fix/<name>`: one branch per feature or bug fix, created from `development`
 
 ```bash
 git switch development
