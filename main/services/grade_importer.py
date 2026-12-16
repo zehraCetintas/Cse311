@@ -5,7 +5,7 @@ import unicodedata
 import openpyxl
 from django.db import transaction
 
-from main.models import Assessment, Student, StudentGrade
+from main.models import Assessment, StudentGrade
 from main.services.analytics import mark_courses_stale
 
 class GradeImporterService:
