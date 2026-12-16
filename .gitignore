@@ -10,3 +10,5 @@ __pycache__/
 .env# Test coverage
 .coverage
 htmlcov/
+# Uploaded files (profile pictures)
+media/
