@@ -281,6 +281,11 @@ def instructor_required(view):
     return wrapped_view
 
 
+# Values of the Status and Sort By menus on the head dashboard.
+COURSE_STATUS_FILTERS = ("compliant", "incomplete", "unconfigured")
+COURSE_SORT_OPTIONS = ("code_asc", "code_desc", "students_desc", "students_asc")
+
+
 def _exclude_unavailable_courses(queryset):
     normalized_code = Upper(Replace("code", Value(" "), Value("")))
     return (
@@ -931,6 +936,11 @@ def head_dashboard(request):
     instructor_filter = request.GET.get("instructor", "").strip()
     status_filter = request.GET.get("status", "").strip()
     sort_by = request.GET.get("sort", "code_asc").strip()
+    # Unknown values (e.g. from an old bookmark) are ignored instead of hiding every course.
+    if status_filter not in COURSE_STATUS_FILTERS:
+        status_filter = ""
+    if sort_by not in COURSE_SORT_OPTIONS:
+        sort_by = "code_asc"
 
     course_audit = []
     for course in courses:

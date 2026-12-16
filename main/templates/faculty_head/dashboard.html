@@ -136,19 +136,19 @@
     <label for="status" class="form-label">Status</label>
     <select id="status" name="status" class="form-select">
       <option value="">All</option>
-      <option value="risk" {% if status_filter == "risk" %}selected{% endif %}>At Risk</option>
-      <option value="ok" {% if status_filter == "ok" %}selected{% endif %}>OK</option>
+      <option value="compliant" {% if status_filter == "compliant" %}selected{% endif %}>Compliant</option>
+      <option value="incomplete" {% if status_filter == "incomplete" %}selected{% endif %}>Incomplete assessment weights</option>
+      <option value="unconfigured" {% if status_filter == "unconfigured" %}selected{% endif %}>No assessments configured</option>
     </select>
   </div>
 
   <div class="col-md-3">
     <label for="sort" class="form-label">Sort By</label>
     <select id="sort" name="sort" class="form-select">
-      <option value="">Default</option>
       <option value="code_asc" {% if sort_by == "code_asc" %}selected{% endif %}>Course Code (A–Z)</option>
       <option value="code_desc" {% if sort_by == "code_desc" %}selected{% endif %}>Course Code (Z–A)</option>
-      <option value="score_asc" {% if sort_by == "score_asc" %}selected{% endif %}>Score (Low to High)</option>
-      <option value="score_desc" {% if sort_by == "score_desc" %}selected{% endif %}>Score (High to Low)</option>
+      <option value="students_desc" {% if sort_by == "students_desc" %}selected{% endif %}>Students (Most First)</option>
+      <option value="students_asc" {% if sort_by == "students_asc" %}selected{% endif %}>Students (Fewest First)</option>
     </select>
   </div>
 
@@ -234,7 +234,7 @@
                 </td>
               </tr>
             {% empty %}
-              <tr><td colspan="7" class="text-center text-secondary py-4">No courses have been registered or imported.</td></tr>
+              <tr><td colspan="7" class="text-center text-secondary py-4">{% if search_query or instructor_filter or status_filter %}No courses match these filters. <a href="?">Show all courses</a>{% else %}No courses have been registered or imported.{% endif %}</td></tr>
             {% endfor %}
           </tbody>
         </table>
