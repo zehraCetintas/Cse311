@@ -684,6 +684,7 @@ def head_dashboard(request):
         .prefetch_related("assessments", "assessments__student_grades")
         .order_by("code")
     )
+    all_courses = list(courses)
     search_query = request.GET.get("q", "").strip()
     if search_query:
         courses = [
@@ -776,7 +777,7 @@ def head_dashboard(request):
 
     course_lo_ids = [
         lo.id
-        for course in courses
+        for course in all_courses
         for lo in course.learning_outcomes.all()
     ]
     po_ids = list(
@@ -791,7 +792,7 @@ def head_dashboard(request):
         mappings_by_course.setdefault(mapping.learning_outcome.course_id, []).append(
             mapping
         )
-    courses_by_id = {course.pk: course for course in courses}
+    courses_by_id = {course.pk: course for course in all_courses}
     for student in students_with_grades:
         grades = StudentGrade.objects.filter(student=student).select_related(
             "assessment"
@@ -864,7 +865,7 @@ def head_dashboard(request):
         request,
         "faculty_head/dashboard.html",
         {
-            "total_courses": len(courses),
+            "total_courses": len(all_courses),
             "total_instructors": User.objects.filter(
                 role=User.Role.INSTRUCTOR, is_active=True
             ).count(),
@@ -885,6 +886,8 @@ def head_dashboard(request):
             "sort_by": sort_by,
         },
     )
+
+
 @login_required
 @require_POST
 def recalculate_course_po_mappings(request, course_id):
