@@ -1,5 +1,4 @@
 import random
-import re
 import secrets
 import string
 from functools import wraps
@@ -10,6 +9,8 @@ from zipfile import BadZipFile
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth import authenticate, login
+from django.contrib.auth import views as auth_views
+from django.contrib.auth.forms import SetPasswordForm
 from django.views.decorators.http import require_POST
 from django.core.validators import validate_email
 from django.core.exceptions import ValidationError
@@ -18,7 +19,7 @@ from django.http import HttpResponse, HttpResponseForbidden, HttpResponseNotAllo
 from django.db.models import Value
 from django.db.models.functions import Replace, Upper
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse
+from django.urls import reverse, reverse_lazy
 from openpyxl.utils.exceptions import InvalidFileException
 
 from main.models import (
@@ -109,67 +110,68 @@ def login_view(request):
     )
 
 
-def reset_password(request):
-    if request.user.is_authenticated:
-        return redirect(_dashboard_url_for_user(request.user))
-    if request.method not in ("GET", "POST"):
-        return HttpResponseNotAllowed(["GET", "POST"])
+class PasswordResetRequestView(auth_views.PasswordResetView):
+    """Step 1: the user enters their email address and gets a one-time link.
 
-    reset_errors = []
-    reset_number = ""
-    reset_email = ""
-    if request.method == "POST":
-        reset_number = request.POST.get("number", "").strip()
-        reset_email = request.POST.get("email", "").strip()
-        new_password = request.POST.get("new_password", "")
-        confirm_password = request.POST.get("confirm_password", "")
+    The same message is shown whether or not the address belongs to an
+    account, so the form cannot be used to find out who is registered.
+    """
 
-        if not re.fullmatch(r"\d{9}", reset_number):
-            reset_errors.append("Enter your 9-digit ID number.")
-        if not reset_email:
-            reset_errors.append("Enter the email address registered to your account.")
-        if not re.search(r"[A-Za-z]", new_password) or not re.search(
-            r"\d", new_password
-        ):
-            reset_errors.append(
-                "Your new password must contain at least one letter and one number."
+    template_name = "registration/login.html"
+    extra_context = {"active_tab": "reset"}
+    subject_template_name = "registration/reset_password_subject.txt"
+    email_template_name = "registration/reset_password_email.txt"
+    success_url = reverse_lazy("login")
+
+    def dispatch(self, request, *args, **kwargs):
+        if request.user.is_authenticated:
+            return redirect(_dashboard_url_for_user(request.user))
+        return super().dispatch(request, *args, **kwargs)
+
+    def form_valid(self, form):
+        response = super().form_valid(form)
+        messages.success(
+            self.request,
+            "If an account uses that email address, we have sent it a link to "
+            "choose a new password. The link works once and expires in 1 hour.",
+        )
+        return response
+
+
+class NewPasswordForm(SetPasswordForm):
+    """Django's password checks plus the project rule: at least one letter and one number."""
+
+    def clean(self):
+        cleaned_data = super().clean()
+        password = cleaned_data.get("new_password1") or ""
+        has_letter = any(char.isalpha() for char in password)
+        has_digit = any(char.isdigit() for char in password)
+        if password and not (has_letter and has_digit):
+            self.add_error(
+                "new_password1",
+                "Your new password must contain at least one letter and one number.",
             )
-        if len(new_password) < 8:
-            reset_errors.append("Your new password must be at least 8 characters.")
-        if new_password != confirm_password:
-            reset_errors.append("The new password and confirmation do not match.")
+        return cleaned_data
 
-        if not reset_errors:
-            user = User.objects.filter(
-                username=reset_number,
-                email__iexact=reset_email,
-                is_active=True,
-            ).first()
-            if user is None:
-                reset_errors.append(
-                    "No active account found with the provided ID number and email combination."
-                )
-            else:
-                user.set_password(new_password)
-                user.save(update_fields=["password"])
-                messages.success(
-                    request,
-                    "Your password has been successfully updated. "
-                    "You can now log in with your new password.",
-                )
-                return redirect("login")
 
-    return render(
-        request,
-        "registration/login.html",
-        {
-            "captcha_question": _set_captcha(request),
-            "active_tab": "reset",
-            "reset_errors": reset_errors,
-            "reset_number": reset_number,
-            "reset_email": reset_email,
-        },
-    )
+class PasswordResetConfirmLinkView(auth_views.PasswordResetConfirmView):
+    """Step 2: the link from the email opens a form to choose a new password."""
+
+    template_name = "registration/login.html"
+    extra_context = {"active_tab": "reset_confirm"}
+    form_class = NewPasswordForm
+    success_url = reverse_lazy("login")
+
+    def form_valid(self, form):
+        response = super().form_valid(form)
+        messages.success(
+            self.request,
+            "Your password has been changed. You can now log in with your new password.",
+        )
+        return response
+
+
+reset_password = PasswordResetRequestView.as_view()
 
 
 def _generate_temporary_password():

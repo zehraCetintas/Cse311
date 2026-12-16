@@ -99,43 +99,55 @@
             </form>
           {% elif active_tab == 'reset' %}
             <h2 class="h5 mb-2">Reset your password</h2>
-            <p class="small text-secondary">Verify your account with your 9-digit ID number and registered email address, then choose a new password.</p>
-            {% if reset_errors %}
-              <div class="alert alert-danger py-2" role="alert" aria-live="polite">
-                <ul class="mb-0 ps-3">
-                  {% for error in reset_errors %}
-                    <li>{{ error }}</li>
-                  {% endfor %}
-                </ul>
-              </div>
-            {% endif %}
+            <p class="small text-secondary">Enter the email address of your account. We will send you a link to choose a new password.</p>
             <form method="post" action="{% url 'reset_password' %}">
               {% csrf_token %}
-              <div class="mb-3">
-                <label class="form-label" for="reset-number">9-digit ID Number</label>
-                <input class="form-control form-control-lg" id="reset-number" name="number"
-                       inputmode="numeric" autocomplete="username" pattern="[0-9]{9}"
-                       maxlength="9" value="{{ reset_number }}" required>
-              </div>
-              <div class="mb-3">
-                <label class="form-label" for="reset-email">Registered email</label>
-                <input class="form-control form-control-lg" id="reset-email" name="email"
-                       type="email" autocomplete="email" value="{{ reset_email }}" required>
-              </div>
-              <div class="mb-3">
-                <label class="form-label" for="new-password">New password</label>
-                <input class="form-control form-control-lg" id="new-password" name="new_password"
-                       type="password" autocomplete="new-password" minlength="8" required>
-                <div class="form-text">At least 8 characters, including at least one letter and one number.</div>
-              </div>
               <div class="mb-4">
-                <label class="form-label" for="confirm-password">Confirm new password</label>
-                <input class="form-control form-control-lg" id="confirm-password" name="confirm_password"
-                       type="password" autocomplete="new-password" minlength="8" required>
+                <label class="form-label" for="reset-email">Registered email</label>
+                <input class="form-control form-control-lg{% if form.email.errors %} is-invalid{% endif %}" id="reset-email" name="email"
+                       type="email" autocomplete="email" maxlength="254" value="{{ form.email.value|default:'' }}" required autofocus>
+                {% for error in form.email.errors %}
+                  <div class="invalid-feedback">{{ error }}</div>
+                {% endfor %}
               </div>
-              <button class="btn btn-primary university-blue btn-lg w-100" type="submit">Update password</button>
+              <button class="btn btn-primary university-blue btn-lg w-100" type="submit">Send reset link</button>
               <p class="small text-center mt-3 mb-0"><a href="{% url 'login' %}">Back to login</a></p>
             </form>
+          {% elif active_tab == 'reset_confirm' %}
+            {% if validlink %}
+              <h2 class="h5 mb-2">Choose a new password</h2>
+              <p class="small text-secondary">At least 8 characters, including at least one letter and one number. Avoid common passwords and passwords similar to your name.</p>
+              {% if form.non_field_errors %}
+                <div class="alert alert-danger py-2" role="alert">
+                  {% for error in form.non_field_errors %}<div>{{ error }}</div>{% endfor %}
+                </div>
+              {% endif %}
+              <form method="post" action="">
+                {% csrf_token %}
+                <div class="mb-3">
+                  <label class="form-label" for="new-password">New password</label>
+                  <input class="form-control form-control-lg{% if form.new_password1.errors %} is-invalid{% endif %}" id="new-password" name="new_password1"
+                         type="password" autocomplete="new-password" required autofocus>
+                  {% for error in form.new_password1.errors %}
+                    <div class="invalid-feedback">{{ error }}</div>
+                  {% endfor %}
+                </div>
+                <div class="mb-4">
+                  <label class="form-label" for="confirm-password">Confirm new password</label>
+                  <input class="form-control form-control-lg{% if form.new_password2.errors %} is-invalid{% endif %}" id="confirm-password" name="new_password2"
+                         type="password" autocomplete="new-password" required>
+                  {% for error in form.new_password2.errors %}
+                    <div class="invalid-feedback">{{ error }}</div>
+                  {% endfor %}
+                </div>
+                <button class="btn btn-primary university-blue btn-lg w-100" type="submit">Set new password</button>
+              </form>
+            {% else %}
+              <h2 class="h5 mb-2">This link does not work any more</h2>
+              <p class="small text-secondary">Password reset links work only once and expire after 1 hour. Please ask for a new one.</p>
+              <a class="btn btn-primary university-blue btn-lg w-100" href="{% url 'reset_password' %}">Send a new link</a>
+            {% endif %}
+            <p class="small text-center mt-3 mb-0"><a href="{% url 'login' %}">Back to login</a></p>
           {% else %}
             <form method="post" action="{% url 'login' %}">
               {% csrf_token %}
