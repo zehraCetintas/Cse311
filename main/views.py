@@ -12,9 +12,9 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth import authenticate, login
 from django.views.decorators.http import require_POST
 from django.core.validators import validate_email
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
-from django.http import HttpResponse, HttpResponseForbidden, HttpResponseNotAllowed
+from django.http import HttpResponse, HttpResponseNotAllowed
 from django.db.models import Value
 from django.db.models.functions import Replace, Upper
 from django.shortcuts import get_object_or_404, redirect, render
@@ -273,7 +273,7 @@ def instructor_required(view):
     @wraps(view)
     def wrapped_view(request, *args, **kwargs):
         if request.user.role != User.Role.INSTRUCTOR:
-            return HttpResponseForbidden(
+            raise PermissionDenied(
                 "Only instructors can access the instructor workspace."
             )
         return view(request, *args, **kwargs)
@@ -475,7 +475,7 @@ def import_bologna_course(request):
         request.user.role != User.Role.HEAD_OF_FACULTY
         and not request.user.is_superuser
     ):
-        return HttpResponseForbidden(
+        raise PermissionDenied(
             "Only heads of faculty can import Bologna courses."
         )
 
@@ -534,7 +534,7 @@ def assign_course_instructor(request):
         request.user.role != User.Role.HEAD_OF_FACULTY
         and not request.user.is_superuser
     ):
-        return HttpResponseForbidden(
+        raise PermissionDenied(
             "Only heads of faculty can assign instructors to courses."
         )
 
@@ -626,7 +626,7 @@ def download_course_report(request, course_id):
         request.user.role == User.Role.HEAD_OF_FACULTY or request.user.is_superuser
     )
     if not is_head and course.instructor_id != request.user.pk:
-        return HttpResponseForbidden(
+        raise PermissionDenied(
             "Only the course instructor or a head of faculty can download this report."
         )
 
@@ -668,7 +668,7 @@ def student_dashboard(request):
             )
         student = get_object_or_404(Student, pk=student_id)
     else:
-        return HttpResponseForbidden(
+        raise PermissionDenied(
             "Only students, instructors, and heads of faculty can access this page."
         )
 
@@ -762,7 +762,7 @@ def student_dashboard(request):
 @login_required
 def student_course_enrollment(request):
     if request.user.role != User.Role.STUDENT:
-        return HttpResponseForbidden("Only students can change course enrollment.")
+        raise PermissionDenied("Only students can change course enrollment.")
     student = get_object_or_404(Student, user=request.user)
     if request.method == "GET":
         return render(
@@ -798,7 +798,7 @@ def student_course_enrollment(request):
 @login_required
 def student_grades(request):
     if request.user.role != User.Role.STUDENT:
-        return HttpResponseForbidden("Only students can access grades.")
+        raise PermissionDenied("Only students can access grades.")
     student = get_object_or_404(Student, user=request.user)
     courses = _available_courses().filter(
         pk__in=student.enrolled_courses.values("pk")
@@ -860,7 +860,7 @@ def student_grades(request):
 @login_required
 def student_program_outcomes(request):
     if request.user.role != User.Role.STUDENT:
-        return HttpResponseForbidden(
+        raise PermissionDenied(
             "Only students can access the program outcome list."
         )
 
@@ -908,7 +908,7 @@ def head_dashboard(request):
         request.user.role != User.Role.HEAD_OF_FACULTY
         and not request.user.is_superuser
     ):
-        return HttpResponseForbidden(
+        raise PermissionDenied(
             "Only heads of faculty can access this dashboard."
         )
 
@@ -1126,7 +1126,7 @@ def recalculate_course_po_mappings(request, course_id):
         request.user.role != User.Role.HEAD_OF_FACULTY
         and not request.user.is_superuser
     ):
-        return HttpResponseForbidden(
+        raise PermissionDenied(
             "Only heads of faculty can recalculate course outcome mappings."
         )
 
@@ -1147,7 +1147,7 @@ def po_detail(request, po_code):
         request.user.role != User.Role.HEAD_OF_FACULTY
         and not request.user.is_superuser
     ):
-        return HttpResponseForbidden("Only heads of faculty can access this page.")
+        raise PermissionDenied("Only heads of faculty can access this page.")
 
     outcome = get_object_or_404(ProgramOutcome, code=po_code)
     breakdown = analytics_service.po_course_breakdown(po_code)
