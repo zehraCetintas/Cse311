@@ -498,6 +498,51 @@ class BolognaScraperTestCase(TestCase):
         self.assertIn("ACU, MED, or EMED", result["error"])
         self.assertFalse(Course.objects.exists())
 
+    def test_explicitly_excluded_course_codes_are_not_scraped_or_synced(self):
+        from main.services.bologna_scraper import EXCLUDED_COURSE_CODES
+
+        self.assertSetEqual(
+            set(EXCLUDED_COURSE_CODES),
+            set(
+                """
+                MBG042 MBG043 MBG044 MBG045 MBG046 MBG047 MBG048 MBG049
+                MBG050 MBG051 MBG052 MBG053 MBG054 MBG055 MBG056 MBG057
+                MBG058 MBG059 MBG060 MBG061 MBG062 MBG063 MBG442
+                MESR204 MESR206 MESR208 MESR210 MESR212 MESR214 MESR216
+                MESR218 MESR220 MTH101 MTH102 MTH103 MTH104 MTH105 MTH106
+                MTH201 OHS001 OHS002 EMLP203 EMLP205 EMLP207 EMLP209
+                """.split()
+            ),
+        )
+        excluded_codes = (
+            "MBG042",
+            "MBG 063",
+            "MBG442",
+            "MESR214",
+            "MTH102",
+            "OHS001",
+            "EMLP209",
+        )
+        for code in excluded_codes:
+            with self.subTest(code=code):
+                self.assertTrue(
+                    BolognaScraperService._is_excluded_course_code(code)
+                )
+
+        with self.assertRaisesMessage(ValueError, "excluded course codes"):
+            BolognaScraperService.sync_to_database(
+                {
+                    "success": True,
+                    "data": {
+                        "course_code": "MTH102",
+                        "course_title": "Business Life",
+                        "learning_outcomes": [],
+                        "assessments": [],
+                    },
+                }
+            )
+        self.assertFalse(Course.objects.exists())
+
     def test_single_course_scraping_keeps_codes_with_acu_elsewhere(self):
         mock_get = Mock()
         mock_get.return_value = self._response(
@@ -779,6 +824,65 @@ class BolognaScraperTestCase(TestCase):
 import openpyxl
 from django.test import TestCase
 from main.services.grade_importer import GradeImporterService
+
+
+class DeleteExcludedCoursesCommandTestCase(TestCase):
+    def test_command_deletes_excluded_courses_and_cascades_related_data(self):
+        excluded_course = Course.objects.create(
+            code="MBG 042",
+            title="Epigenetics",
+        )
+        kept_course = Course.objects.create(
+            code="CSE 311",
+            title="Software Engineering",
+        )
+        outcome = LearningOutcome.objects.create(
+            course=excluded_course,
+            code="LO1",
+            description="Study gene expression.",
+        )
+        assessment = Assessment.objects.create(
+            course=excluded_course,
+            name="Final",
+            weight=100,
+        )
+        AssessmentToLO.objects.create(
+            assessment=assessment,
+            learning_outcome=outcome,
+            weight=100,
+        )
+        program_outcome = ProgramOutcome.objects.create(
+            code="PO1",
+            title="Knowledge",
+            description="Engineering knowledge.",
+        )
+        LOToPO.objects.create(
+            learning_outcome=outcome,
+            program_outcome=program_outcome,
+            weight=100,
+        )
+        student = Student.objects.create(
+            student_number="DELETE-TEST",
+            first_name="Test",
+            last_name="Student",
+        )
+        student.enrolled_courses.add(excluded_course)
+        StudentGrade.objects.create(
+            student=student,
+            assessment=assessment,
+            score=90,
+        )
+
+        call_command("delete_excluded_courses", stdout=StringIO())
+
+        self.assertFalse(Course.objects.filter(pk=excluded_course.pk).exists())
+        self.assertTrue(Course.objects.filter(pk=kept_course.pk).exists())
+        self.assertFalse(LearningOutcome.objects.filter(pk=outcome.pk).exists())
+        self.assertFalse(Assessment.objects.filter(pk=assessment.pk).exists())
+        self.assertFalse(AssessmentToLO.objects.filter(assessment=assessment).exists())
+        self.assertFalse(LOToPO.objects.filter(learning_outcome=outcome).exists())
+        self.assertFalse(StudentGrade.objects.filter(student=student).exists())
+        self.assertFalse(student.enrolled_courses.filter(pk=excluded_course.pk).exists())
 
 
 class GradeImporterTestCase(TestCase):
@@ -1178,6 +1282,105 @@ class StudentDashboardViewTestCase(TestCase):
         )
         self.assertContains(response, "Midterm")
 
+    def test_enrollment_management_is_on_separate_student_page(self):
+        self.client.force_login(self.student_user)
+
+        response = self.client.get(reverse("student_course_enrollment"))
+        dashboard = self.client.get(reverse("student_dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "student/course_enrollment.html")
+        self.assertContains(response, "Course Enrollment")
+        self.assertEqual(response.context["enrolled_courses"], [self.course])
+        self.assertNotContains(dashboard, "Course Selection / Enrollment")
+        self.assertContains(
+            dashboard,
+            f'href="{reverse("student_course_enrollment")}"',
+        )
+
+    def test_student_dashboard_places_breakdown_before_lo_list(self):
+        self.client.force_login(self.student_user)
+
+        response = self.client.get(reverse("student_dashboard"))
+        content = response.content.decode()
+
+        self.assertLess(
+            content.index('id="po-radar-chart"'),
+            content.index('id="academic-breakdown"'),
+        )
+        self.assertLess(
+            content.index('id="academic-breakdown"'),
+            content.index('id="learning-outcomes"'),
+        )
+
+    def test_enrollment_page_and_post_exclude_unavailable_courses(self):
+        excluded_course = Course.objects.create(
+            code="MBG042",
+            title="Epigenetics",
+        )
+        available_course = Course.objects.create(
+            code="CSE 450",
+            title="Software Design",
+        )
+        self.client.force_login(self.student_user)
+
+        response = self.client.get(reverse("student_course_enrollment"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            list(response.context["available_courses"]),
+            [self.course, available_course],
+        )
+        self.assertNotContains(response, "MBG042")
+
+        response = self.client.post(
+            reverse("student_course_enrollment"),
+            {"course_id": excluded_course.pk, "action": "enroll"},
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(
+            self.student.enrolled_courses.filter(pk=excluded_course.pk).exists()
+        )
+
+    def test_student_can_enroll_and_drop_from_the_enrollment_page(self):
+        course = Course.objects.create(code="CSE 450", title="Software Design")
+        self.client.force_login(self.student_user)
+
+        enroll_response = self.client.post(
+            reverse("student_course_enrollment"),
+            {"course_id": course.pk, "action": "enroll"},
+        )
+
+        self.assertRedirects(
+            enroll_response,
+            reverse("student_course_enrollment"),
+        )
+        self.assertTrue(self.student.enrolled_courses.filter(pk=course.pk).exists())
+
+        drop_response = self.client.post(
+            reverse("student_course_enrollment"),
+            {"course_id": course.pk, "action": "drop"},
+        )
+
+        self.assertRedirects(
+            drop_response,
+            reverse("student_course_enrollment"),
+        )
+        self.assertFalse(self.student.enrolled_courses.filter(pk=course.pk).exists())
+
+    def test_non_student_cannot_access_enrollment_page(self):
+        instructor = User.objects.create_user(
+            username="enrollment-page-instructor",
+            password="test-password",
+            role=User.Role.INSTRUCTOR,
+        )
+        self.client.force_login(instructor)
+
+        response = self.client.get(reverse("student_course_enrollment"))
+
+        self.assertEqual(response.status_code, 403)
+
     def test_student_can_upload_a_profile_picture(self):
         image_buffer = BytesIO()
         Image.new("RGB", (1, 1), color="blue").save(image_buffer, format="PNG")
@@ -1357,6 +1560,10 @@ class HeadDashboardViewTestCase(TestCase):
             code="ACU101",
             title="University Common Elective",
         )
+        explicitly_excluded_course = Course.objects.create(
+            code="MBG042",
+            title="Epigenetics",
+        )
         self.client.force_login(self.head)
 
         response = self.client.get(reverse("head_dashboard"))
@@ -1368,7 +1575,11 @@ class HeadDashboardViewTestCase(TestCase):
             [self.course.pk],
         )
         self.assertNotContains(response, "ACU101")
+        self.assertNotContains(response, "MBG042")
         self.assertTrue(Course.objects.filter(pk=excluded_course.pk).exists())
+        self.assertTrue(
+            Course.objects.filter(pk=explicitly_excluded_course.pk).exists()
+        )
 
     def test_instructor_and_student_are_forbidden(self):
         student_user = User.objects.create_user(

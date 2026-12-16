@@ -15,6 +15,8 @@ from django.core.validators import validate_email
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.http import HttpResponse, HttpResponseForbidden, HttpResponseNotAllowed
+from django.db.models import Value
+from django.db.models.functions import Replace, Upper
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from openpyxl.utils.exceptions import InvalidFileException
@@ -30,7 +32,10 @@ from main.models import (
     StudentGrade,
     User,
 )
-from main.services.bologna_scraper import BolognaScraperService
+from main.services.bologna_scraper import (
+    EXCLUDED_COURSE_CODES,
+    BolognaScraperService,
+)
 from main.services.calculator import POCalculator
 from main.services.grade_importer import GradeImporterService
 from main.services import analytics as analytics_service
@@ -276,8 +281,27 @@ def instructor_required(view):
     return wrapped_view
 
 
+def _exclude_unavailable_courses(queryset):
+    normalized_code = Upper(Replace("code", Value(" "), Value("")))
+    return (
+        queryset.annotate(_normalized_code=normalized_code)
+        .exclude(_normalized_code__startswith="ACU")
+        .exclude(_normalized_code__startswith="MED")
+        .exclude(_normalized_code__startswith="EMED")
+        .exclude(_normalized_code__in=EXCLUDED_COURSE_CODES)
+    )
+
+
 def _assigned_courses(user):
-    return Course.objects.filter(instructor=user).order_by("code")
+    return _exclude_unavailable_courses(
+        Course.objects.filter(instructor=user)
+    ).order_by("code")
+
+
+def _available_courses():
+    return _exclude_unavailable_courses(
+        Course.objects.select_related("instructor")
+    ).order_by("code")
 
 
 def _dashboard_redirect(course_id=None):
@@ -640,7 +664,6 @@ def student_dashboard(request):
                     "faculty": "Not specified",
                     "department": "Not specified",
                     "learning_outcomes": [],
-                    "available_courses": Course.objects.select_related("instructor").order_by("code"),
                 },
             )
         student = get_object_or_404(Student, pk=student_id)
@@ -656,7 +679,8 @@ def student_dashboard(request):
     )
     course_ids = set(student.enrolled_courses.values_list("pk", flat=True))
     course_ids.update(grade.assessment.course_id for grade in grade_rows)
-    courses = list(Course.objects.filter(pk__in=course_ids).order_by("code"))
+    courses = list(_available_courses().filter(pk__in=course_ids))
+    course_ids = {course.pk for course in courses}
     course_breakdowns = []
     course_lo_scores = {}
     course_po_scores = {}
@@ -731,18 +755,34 @@ def student_dashboard(request):
                 .select_related("course")
                 .order_by("course__code", "code")
             ),
-            "available_courses": Course.objects.select_related("instructor").order_by("code"),
         },
     )
 
 
 @login_required
-@require_POST
 def student_course_enrollment(request):
     if request.user.role != User.Role.STUDENT:
         return HttpResponseForbidden("Only students can change course enrollment.")
     student = get_object_or_404(Student, user=request.user)
-    course = get_object_or_404(Course, pk=request.POST.get("course_id"))
+    if request.method == "GET":
+        return render(
+            request,
+            "student/course_enrollment.html",
+            {
+                "student": student,
+                "enrolled_courses": list(
+                    student.enrolled_courses.order_by("code")
+                ),
+                "available_courses": _available_courses(),
+            },
+        )
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["GET", "POST"])
+
+    course = get_object_or_404(
+        _available_courses(),
+        pk=request.POST.get("course_id"),
+    )
     action = request.POST.get("action")
     if action == "enroll":
         student.enrolled_courses.add(course)
@@ -752,7 +792,7 @@ def student_course_enrollment(request):
         messages.success(request, f"Dropped {course.code}.")
     else:
         messages.error(request, "Choose a valid enrollment action.")
-    return redirect("student_dashboard")
+    return redirect("student_course_enrollment")
 
 
 @login_required
@@ -760,7 +800,9 @@ def student_grades(request):
     if request.user.role != User.Role.STUDENT:
         return HttpResponseForbidden("Only students can access grades.")
     student = get_object_or_404(Student, user=request.user)
-    courses = student.enrolled_courses.select_related("instructor").prefetch_related("assessments", "assessments__student_grades").order_by("code")
+    courses = _available_courses().filter(
+        pk__in=student.enrolled_courses.values("pk")
+    ).prefetch_related("assessments", "assessments__student_grades")
     rows = []
     for course in courses:
         assessments = BolognaScraperService.deduplicate_assessments(
@@ -871,7 +913,7 @@ def head_dashboard(request):
         )
 
     courses = list(
-        Course.objects.exclude(code__istartswith="ACU")
+        _exclude_unavailable_courses(Course.objects.all())
         .select_related("instructor")
         .prefetch_related("assessments", "assessments__student_grades")
         .order_by("code")
