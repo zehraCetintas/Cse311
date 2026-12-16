@@ -649,7 +649,7 @@ def student_dashboard(request):
         User.Role.INSTRUCTOR,
     ):
         student_id = request.GET.get("student_id")
-        if not student_id:
+        if not student_id or not student_id.isdecimal():
             return render(
                 request,
                 "student/dashboard.html",
@@ -779,10 +779,11 @@ def student_course_enrollment(request):
     if request.method != "POST":
         return HttpResponseNotAllowed(["GET", "POST"])
 
-    course = get_object_or_404(
-        _available_courses(),
-        pk=request.POST.get("course_id"),
-    )
+    course_id = request.POST.get("course_id", "")
+    if not course_id.isdecimal():
+        messages.error(request, "Choose a valid course.")
+        return redirect("student_course_enrollment")
+    course = get_object_or_404(_available_courses(), pk=course_id)
     action = request.POST.get("action")
     if action == "enroll":
         student.enrolled_courses.add(course)
