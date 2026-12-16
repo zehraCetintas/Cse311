@@ -64,6 +64,7 @@ class POSummaryTestCase(AnalyticsDataMixin, TestCase):
 
     def test_bulk_grade_import_marks_course_stale(self):
         analytics.ensure_scores_fresh([self.course.pk])
+        self.course.enrolled_students.add(self.can)
         midterm = self.course.assessments.get(name="Midterm")
         workbook = openpyxl.Workbook()
         sheet = workbook.active
