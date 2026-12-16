@@ -13,6 +13,7 @@ from main.models import (
     StudentGrade,
     StudentPOScore,
 )
+from main.services.course_scope import program_course_ids
 
 
 def compute_student_scores(course_ids=None):
@@ -90,11 +91,12 @@ def compute_student_scores(course_ids=None):
     return result
 
 
-def department_po_averages(exclude_prefix="ACU"):
-    """Same logic as the PO averages in head_dashboard, read from the summary table."""
-    course_ids = list(
-        Course.objects.exclude(code__istartswith=exclude_prefix).values_list("pk", flat=True)
-    )
+def department_po_averages():
+    """Same logic as the PO averages in head_dashboard, read from the summary table.
+
+    Only courses that count for the department are used (see course_scope.py).
+    """
+    course_ids = [row["pk"] for row in program_course_ids()]
     sums = defaultdict(float)
     counts = defaultdict(int)
     for po_scores in overall_scores_from_summary(course_ids).values():
@@ -104,13 +106,12 @@ def department_po_averages(exclude_prefix="ACU"):
     return {code: round(sums[code] / counts[code], 2) for code in counts}
 
 
-def po_course_breakdown(po_code, exclude_prefix="ACU", threshold=50.0):
+def po_course_breakdown(po_code, threshold=50.0):
     """Per-course breakdown for one PO: which courses raise it and which lower it."""
-    mappings = (
-        LOToPO.objects.filter(program_outcome__code=po_code)
-        .exclude(learning_outcome__course__code__istartswith=exclude_prefix)
-        .select_related("learning_outcome__course")
-    )
+    mappings = LOToPO.objects.filter(
+        program_outcome__code=po_code,
+        learning_outcome__course_id__in=program_course_ids(),
+    ).select_related("learning_outcome__course")
     courses = {}
     los_by_course = defaultdict(list)
     for m in mappings:
@@ -126,7 +127,7 @@ def po_course_breakdown(po_code, exclude_prefix="ACU", threshold=50.0):
             course_id__in=list(courses), program_outcome__code=po_code
     ).values_list("course_id", "score"):
         values_by_course[course_id].append(score)
-    dept_average = department_po_averages(exclude_prefix).get(po_code)
+    dept_average = department_po_averages().get(po_code)
 
     rows = []
     for course_id, course in courses.items():
@@ -151,10 +152,10 @@ def po_course_breakdown(po_code, exclude_prefix="ACU", threshold=50.0):
     return {"rows": rows, "dept_average": dept_average}
 
 
-def uncovered_pos(exclude_prefix="ACU"):
-    """POs not mapped to any course (e.g. PO9)."""
+def uncovered_pos():
+    """POs not mapped to any course that counts for the department (e.g. PO9)."""
     covered = set(
-        LOToPO.objects.exclude(learning_outcome__course__code__istartswith=exclude_prefix)
+        LOToPO.objects.filter(learning_outcome__course_id__in=program_course_ids())
         .values_list("program_outcome__code", flat=True)
     )
     return [po for po in ProgramOutcome.objects.order_by("code") if po.code not in covered]
