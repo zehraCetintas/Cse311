@@ -10,6 +10,19 @@ from main.models import Assessment, Course, LearningOutcome
 from main.services.po_matcher import map_course_los_to_pos
 
 
+EXCLUDED_COURSE_CODES = frozenset(
+    """
+    MBG042 MBG043 MBG044 MBG045 MBG046 MBG047 MBG048 MBG049 MBG050
+    MBG051 MBG052 MBG053 MBG054 MBG055 MBG056 MBG057 MBG058 MBG059
+    MBG060 MBG061 MBG062 MBG063 MBG442
+    MESR204 MESR206 MESR208 MESR210 MESR212 MESR214 MESR216 MESR218 MESR220
+    MTH101 MTH102 MTH103 MTH104 MTH105 MTH106 MTH201
+    OHS001 OHS002
+    EMLP203 EMLP205 EMLP207 EMLP209
+    """.split()
+)
+
+
 class BolognaScraperService:
     @staticmethod
     def scrape_course_data(url: str, course_code: str | None = None):
@@ -111,8 +124,8 @@ class BolognaScraperService:
 
     @staticmethod
     def _is_excluded_course_code(value: str) -> bool:
-        code = str(value).strip().upper()
-        return code.startswith(("ACU", "MED", "EMED"))
+        code = BolognaScraperService._normalize_course_code(value).upper()
+        return code.startswith(("ACU", "MED", "EMED")) or code in EXCLUDED_COURSE_CODES
 
     @staticmethod
     def is_component_assessment(name: str) -> bool:
@@ -534,7 +547,8 @@ class BolognaScraperService:
         )
         if BolognaScraperService._is_excluded_course_code(data["course_code"]):
             return BolognaScraperService._failure(
-                "Courses with codes starting with ACU, MED, or EMED are excluded."
+                "Courses with codes starting with ACU, MED, or EMED, or explicitly "
+                "excluded course codes are not imported."
             )
         return {"success": True, "error": None, "data": data}
 
@@ -560,8 +574,7 @@ class BolognaScraperService:
         ]
         if not courses_data or any(not course_data for course_data in courses_data):
             raise ValueError(
-                "Cannot sync empty data or courses with codes starting with "
-                "ACU, MED, or EMED."
+                "Cannot sync empty data or excluded course codes."
             )
 
         synced_courses = []
@@ -606,6 +619,9 @@ class BolognaScraperService:
                         name=assessment["name"],
                         defaults={"weight": assessment["weight"]},
                     )
+                from main.services.calculator import ensure_default_assessment_lo_mappings
+
+                ensure_default_assessment_lo_mappings(course)
                 synced_courses.append(course)
 
         return synced_courses if batch else synced_courses[0]

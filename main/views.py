@@ -15,12 +15,15 @@ from django.core.validators import validate_email
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.http import HttpResponse, HttpResponseNotAllowed
+from django.db.models import Value
+from django.db.models.functions import Replace, Upper
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from openpyxl.utils.exceptions import InvalidFileException
 
 from main.models import (
     Assessment,
+    AssessmentToLO,
     Course,
     LearningOutcome,
     LOToPO,
@@ -29,7 +32,10 @@ from main.models import (
     StudentGrade,
     User,
 )
-from main.services.bologna_scraper import BolognaScraperService
+from main.services.bologna_scraper import (
+    EXCLUDED_COURSE_CODES,
+    BolognaScraperService,
+)
 from main.services.calculator import POCalculator
 from main.services.grade_importer import GradeImporterService
 from main.services import analytics as analytics_service
@@ -233,6 +239,8 @@ def register_student(request):
                         student_number=student_number,
                         first_name=first_name,
                         last_name=last_name,
+                        faculty="Engineering",
+                        department="Computer Engineering",
                     )
         except IntegrityError:
             continue
@@ -273,8 +281,27 @@ def instructor_required(view):
     return wrapped_view
 
 
+def _exclude_unavailable_courses(queryset):
+    normalized_code = Upper(Replace("code", Value(" "), Value("")))
+    return (
+        queryset.annotate(_normalized_code=normalized_code)
+        .exclude(_normalized_code__startswith="ACU")
+        .exclude(_normalized_code__startswith="MED")
+        .exclude(_normalized_code__startswith="EMED")
+        .exclude(_normalized_code__in=EXCLUDED_COURSE_CODES)
+    )
+
+
 def _assigned_courses(user):
-    return Course.objects.filter(instructor=user).order_by("code")
+    return _exclude_unavailable_courses(
+        Course.objects.filter(instructor=user)
+    ).order_by("code")
+
+
+def _available_courses():
+    return _exclude_unavailable_courses(
+        Course.objects.select_related("instructor")
+    ).order_by("code")
 
 
 def _dashboard_redirect(course_id=None):
@@ -317,6 +344,37 @@ def instructor_dashboard(request):
     total_assessment_weight = sum(
         assessment.weight for assessment in assessments
     )
+    assessment_lo_rows = []
+    if selected_course:
+        from main.services.calculator import ensure_default_assessment_lo_mappings
+
+        ensure_default_assessment_lo_mappings(selected_course)
+        learning_outcomes = list(
+            selected_course.learning_outcomes.order_by("code", "pk")
+        )
+        mapping_by_identity = {}
+        for mapping in AssessmentToLO.objects.filter(
+            assessment__course=selected_course
+        ).select_related("assessment", "learning_outcome"):
+            identity = BolognaScraperService.assessment_identity(
+                mapping.assessment.name
+            )
+            mapping_by_identity.setdefault(identity, {})[
+                mapping.learning_outcome_id
+            ] = mapping.weight
+        for assessment in assessments:
+            weights = mapping_by_identity.get(
+                BolognaScraperService.assessment_identity(assessment.name), {}
+            )
+            assessment_lo_rows.append(
+                {
+                    "assessment": assessment,
+                    "outcomes": [
+                        {"outcome": outcome, "weight": weights.get(outcome.pk, 0)}
+                        for outcome in learning_outcomes
+                    ],
+                }
+            )
 
     return render(
         request,
@@ -325,12 +383,89 @@ def instructor_dashboard(request):
             "courses": courses,
             "selected_course": selected_course,
             "assessments": assessments,
+            "assessment_lo_rows": assessment_lo_rows,
+            "learning_outcomes": selected_course.learning_outcomes.order_by("code", "pk") if selected_course else [],
             "total_assessment_weight": total_assessment_weight,
             "assessment_weight_is_valid": isclose(
                 total_assessment_weight, 100, abs_tol=0.01
             ),
+            "roster": selected_course.enrolled_students.select_related("user").order_by("user__username", "student_number") if selected_course else [],
         },
     )
+
+
+@instructor_required
+@require_POST
+def save_assessment_lo_mappings(request):
+    course_id = _submitted_course_id(request)
+    if not course_id:
+        messages.error(request, "Choose one of your assigned courses.")
+        return redirect("instructor_dashboard")
+    course = get_object_or_404(Course, pk=course_id, instructor=request.user)
+    assessments = BolognaScraperService.deduplicate_assessments(
+        assessment
+        for assessment in course.assessments.order_by("name", "pk")
+        if BolognaScraperService.is_component_assessment(assessment.name)
+    )
+    learning_outcomes = list(course.learning_outcomes.order_by("code", "pk"))
+    if not assessments or not learning_outcomes:
+        messages.error(request, "This course needs scraped assessments and learning outcomes before mappings can be saved.")
+        return redirect(_dashboard_redirect(course.pk))
+
+    submitted_rows = []
+    for assessment in assessments:
+        row_weights = []
+        for outcome in learning_outcomes:
+            raw_weight = request.POST.get(
+                f"weight_{assessment.pk}_{outcome.pk}", ""
+            ).strip()
+            if not raw_weight:
+                weight = 0.0
+            else:
+                try:
+                    weight = float(raw_weight)
+                except ValueError:
+                    messages.error(request, f"Enter a valid weight for {assessment.name} / {outcome.code}.")
+                    return redirect(_dashboard_redirect(course.pk))
+            if not 0 <= weight <= 100:
+                messages.error(request, f"Weights for {assessment.name} must be between 0 and 100%.")
+                return redirect(_dashboard_redirect(course.pk))
+            row_weights.append((outcome, weight))
+        row_total = sum(weight for _, weight in row_weights)
+        if not isclose(row_total, 100.0, abs_tol=0.01):
+            messages.error(request, f"Weights for {assessment.name} must total 100% (currently {row_total:g}%).")
+            return redirect(_dashboard_redirect(course.pk))
+        submitted_rows.append((assessment, row_weights))
+
+    from main.services.calculator import POCalculator
+
+    with transaction.atomic():
+        all_course_assessments = list(course.assessments.all())
+        for assessment, row_weights in submitted_rows:
+            identity = BolognaScraperService.assessment_identity(assessment.name)
+            aliases = [
+                item
+                for item in all_course_assessments
+                if BolognaScraperService.assessment_identity(item.name) == identity
+            ]
+            AssessmentToLO.objects.filter(assessment__in=aliases).delete()
+            AssessmentToLO.objects.bulk_create(
+                [
+                    AssessmentToLO(
+                        assessment=assessment,
+                        learning_outcome=outcome,
+                        weight=weight,
+                    )
+                    for outcome, weight in row_weights
+                    if weight > 0
+                ]
+            )
+
+    for student in course.enrolled_students.all():
+        POCalculator.calculate_student_lo_scores(student, course)
+        POCalculator.calculate_student_po_scores_for_course(student, course)
+    messages.success(request, f"Assessment-to-LO weights saved for {course.code}; student contributions have been recalculated.")
+    return redirect(_dashboard_redirect(course.pk))
 
 
 @login_required
@@ -544,7 +679,8 @@ def student_dashboard(request):
     )
     course_ids = set(student.enrolled_courses.values_list("pk", flat=True))
     course_ids.update(grade.assessment.course_id for grade in grade_rows)
-    courses = list(Course.objects.filter(pk__in=course_ids).order_by("code"))
+    courses = list(_available_courses().filter(pk__in=course_ids))
+    course_ids = {course.pk for course in courses}
     course_breakdowns = []
     course_lo_scores = {}
     course_po_scores = {}
@@ -624,6 +760,104 @@ def student_dashboard(request):
 
 
 @login_required
+def student_course_enrollment(request):
+    if request.user.role != User.Role.STUDENT:
+        raise PermissionDenied("Only students can change course enrollment.")
+    student = get_object_or_404(Student, user=request.user)
+    if request.method == "GET":
+        return render(
+            request,
+            "student/course_enrollment.html",
+            {
+                "student": student,
+                "enrolled_courses": list(
+                    student.enrolled_courses.order_by("code")
+                ),
+                "available_courses": _available_courses(),
+            },
+        )
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["GET", "POST"])
+
+    course = get_object_or_404(
+        _available_courses(),
+        pk=request.POST.get("course_id"),
+    )
+    action = request.POST.get("action")
+    if action == "enroll":
+        student.enrolled_courses.add(course)
+        messages.success(request, f"Enrolled in {course.code}.")
+    elif action == "drop":
+        student.enrolled_courses.remove(course)
+        messages.success(request, f"Dropped {course.code}.")
+    else:
+        messages.error(request, "Choose a valid enrollment action.")
+    return redirect("student_course_enrollment")
+
+
+@login_required
+def student_grades(request):
+    if request.user.role != User.Role.STUDENT:
+        raise PermissionDenied("Only students can access grades.")
+    student = get_object_or_404(Student, user=request.user)
+    courses = _available_courses().filter(
+        pk__in=student.enrolled_courses.values("pk")
+    ).prefetch_related("assessments", "assessments__student_grades")
+    rows = []
+    for course in courses:
+        assessments = BolognaScraperService.deduplicate_assessments(
+            assessment
+            for assessment in course.assessments.order_by("name")
+            if BolognaScraperService.is_component_assessment(assessment.name)
+        )
+        grades_by_identity = {}
+        for grade in StudentGrade.objects.filter(
+            student=student, assessment__course=course
+        ).select_related("assessment"):
+            identity = BolognaScraperService.assessment_identity(
+                grade.assessment.name
+            )
+            grades_by_identity.setdefault(identity, []).append(grade.score)
+        scores_by_assessment = {
+            assessment.pk: next(
+                iter(
+                    grades_by_identity.get(
+                        BolognaScraperService.assessment_identity(assessment.name), []
+                    )
+                ),
+                None,
+            )
+            for assessment in assessments
+        }
+        all_assessments_graded = bool(assessments) and all(
+            score is not None for score in scores_by_assessment.values()
+        )
+        rows.append(
+            {
+                "course": course,
+                "assessments": [
+                    (assessment, scores_by_assessment[assessment.pk])
+                    for assessment in assessments
+                ],
+                "all_assessments_graded": all_assessments_graded,
+                "lo_scores": (
+                    POCalculator.calculate_student_lo_scores(student, course)
+                    if all_assessments_graded
+                    else {}
+                ),
+                "po_scores": (
+                    POCalculator.calculate_student_po_scores_for_course(
+                        student, course
+                    )
+                    if all_assessments_graded
+                    else {}
+                ),
+            }
+        )
+    return render(request, "student/grades.html", {"grade_courses": rows})
+
+
+@login_required
 def student_program_outcomes(request):
     if request.user.role != User.Role.STUDENT:
         raise PermissionDenied(
@@ -668,6 +902,7 @@ def update_profile_picture(request):
 
 
 @login_required
+
 def head_dashboard(request):
     if (
         request.user.role != User.Role.HEAD_OF_FACULTY
@@ -678,7 +913,7 @@ def head_dashboard(request):
         )
 
     courses = list(
-        Course.objects.exclude(code__istartswith="ACU")
+        _exclude_unavailable_courses(Course.objects.all())
         .select_related("instructor")
         .prefetch_related("assessments", "assessments__student_grades")
         .order_by("code")
@@ -686,11 +921,28 @@ def head_dashboard(request):
     search_query = request.GET.get("q", "").strip()
     if search_query:
         courses = [
-            course for course in courses
-            if search_query.lower() in course.code.lower() or search_query.lower() in course.title.lower()
+            course
+            for course in courses
+            if search_query.lower() in course.code.lower()
+            or search_query.lower() in course.title.lower()
         ]
+
+    instructor_filter = request.GET.get("instructor", "").strip()
+    status_filter = request.GET.get("status", "").strip()
+    sort_by = request.GET.get("sort", "code_asc").strip()
+
     course_audit = []
     for course in courses:
+        if instructor_filter == "unassigned" and course.instructor is not None:
+            continue
+        if (
+            instructor_filter
+            and instructor_filter != "unassigned"
+            and instructor_filter.isdecimal()
+            and course.instructor_id != int(instructor_filter)
+        ):
+            continue
+
         assessments = BolognaScraperService.deduplicate_assessments(
             assessment
             for assessment in course.assessments.all()
@@ -704,6 +956,20 @@ def head_dashboard(request):
             .count()
         )
         compliant = isclose(total_weight, 100, abs_tol=0.01)
+
+        if compliant:
+            status_code = "compliant"
+            status_label = "Compliant"
+        elif assessments:
+            status_code = "incomplete"
+            status_label = "Incomplete assessment weights"
+        else:
+            status_code = "unconfigured"
+            status_label = "No assessments configured"
+
+        if status_filter and status_filter != status_code:
+            continue
+
         course_audit.append(
             {
                 "course": course,
@@ -724,15 +990,16 @@ def head_dashboard(request):
                 "assessment_total_weight": total_weight,
                 "assessment_weight_is_valid": compliant,
                 "student_count": student_count,
-                "status": (
-                    "Compliant"
-                    if compliant
-                    else "Incomplete assessment weights"
-                    if assessments
-                    else "No assessments configured"
-                ),
+                "status": status_label,
             }
         )
+
+    if sort_by == "code_desc":
+        course_audit.sort(key=lambda item: item["course"].code, reverse=True)
+    elif sort_by == "students_desc":
+        course_audit.sort(key=lambda item: item["student_count"], reverse=True)
+    elif sort_by == "students_asc":
+        course_audit.sort(key=lambda item: item["student_count"])
 
     po_labels = [f"PO{number}" for number in range(1, 12)]
     po_score_totals = {label: 0.0 for label in po_labels}
@@ -740,9 +1007,18 @@ def head_dashboard(request):
     students_with_grades = Student.objects.filter(
         grades__isnull=False
     ).distinct()
+
+    course_lo_ids = [
+        lo.id
+        for course in courses
+        for lo in course.learning_outcomes.all()
+    ]
+    po_ids = list(
+        ProgramOutcome.objects.filter(code__in=po_labels).values_list("id", flat=True)
+    )
     outcome_mappings = LOToPO.objects.filter(
-        learning_outcome__course_id__in=[course.pk for course in courses],
-        program_outcome__code__in=po_labels,
+        learning_outcome_id__in=course_lo_ids,
+        program_outcome_id__in=po_ids,
     ).select_related("learning_outcome", "program_outcome")
     mappings_by_course = {}
     for mapping in outcome_mappings:
@@ -750,7 +1026,6 @@ def head_dashboard(request):
             mapping
         )
     courses_by_id = {course.pk: course for course in courses}
-
     for student in students_with_grades:
         grades = StudentGrade.objects.filter(student=student).select_related(
             "assessment"
@@ -819,7 +1094,6 @@ def head_dashboard(request):
         if overall_scores
         else None
     )
-
     return render(
         request,
         "faculty_head/dashboard.html",
@@ -839,10 +1113,12 @@ def head_dashboard(request):
             "instructors": User.objects.filter(
                 role=User.Role.INSTRUCTOR, is_active=True
             ).order_by("first_name", "last_name", "username"),
+            "search_query": search_query,
+            "instructor_filter": instructor_filter,
+            "status_filter": status_filter,
+            "sort_by": sort_by,
         },
     )
-
-
 @login_required
 @require_POST
 def recalculate_course_po_mappings(request, course_id):

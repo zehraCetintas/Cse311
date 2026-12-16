@@ -36,6 +36,21 @@ class ErrorPagesTestCase(TestCase):
         self.assertContains(response, "Only instructors can access the instructor workspace.", status_code=403)
         self.assertContains(response, f'href="{reverse("student_dashboard")}"', status_code=403)
 
+    def test_student_only_views_use_forbidden_page(self):
+        self.client.force_login(self.instructor)
+        pages = (
+            ("student_grades", "Only students can access grades."),
+            ("student_course_enrollment", "Only students can change course enrollment."),
+            ("student_program_outcomes", "Only students can access the program outcome list."),
+        )
+        for url_name, reason in pages:
+            with self.subTest(page=url_name):
+                response = self.client.get(reverse(url_name))
+
+                self.assertTemplateUsed(response, "403.html")
+                self.assertContains(response, reason, status_code=403)
+                self.assertContains(response, f'href="{reverse("instructor_dashboard")}"', status_code=403)
+
     def test_not_found_page_for_anonymous_user_links_to_login(self):
         response = self.client.get("/this-page-does-not-exist/")
 

@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+
+{% block title %}Course Enrollment{% endblock %}
+
+{% block content %}
+  <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-4">
+    <div>
+      <h1 class="h2 mb-1">Course Enrollment</h1>
+      <p class="text-secondary mb-0">Enroll in available courses or drop courses you no longer take.</p>
+    </div>
+    <a class="btn btn-outline-primary" href="{% url 'student_dashboard' %}">Back to Dashboard</a>
+  </div>
+
+  {% if messages %}
+    <section class="mb-4" aria-label="Notifications">
+      {% for message in messages %}
+        <div class="alert {% if 'success' in message.tags %}alert-success{% elif 'error' in message.tags %}alert-danger{% else %}alert-info{% endif %} alert-dismissible fade show" role="alert">
+          {{ message }}
+          <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+      {% endfor %}
+    </section>
+  {% endif %}
+
+  <section class="card shadow-sm">
+    <div class="card-header bg-white py-3">
+      <h2 class="h4 mb-0">Available Courses</h2>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead>
+          <tr>
+            <th scope="col">Course Code</th>
+            <th scope="col">Course Title</th>
+            <th scope="col">Assigned Instructor</th>
+            <th scope="col">Enrollment</th>
+            <th scope="col">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for course in available_courses %}
+            <tr>
+              <td>{{ course.code }}</td>
+              <td>{{ course.title }}</td>
+              <td>{% if course.instructor %}{{ course.instructor.get_full_name|default:course.instructor.username }}{% else %}-{% endif %}</td>
+              <td>
+                {% if course in enrolled_courses %}
+                  <span class="badge text-bg-success">Enrolled</span>
+                {% else %}
+                  <span class="badge text-bg-secondary">Not enrolled</span>
+                {% endif %}
+              </td>
+              <td>
+                <form method="post" action="{% url 'student_course_enrollment' %}">
+                  {% csrf_token %}
+                  <input type="hidden" name="course_id" value="{{ course.pk }}">
+                  {% if course in enrolled_courses %}
+                    <button class="btn btn-sm btn-outline-secondary" name="action" value="drop">Drop</button>
+                  {% else %}
+                    <button class="btn btn-sm btn-primary" name="action" value="enroll">Enroll</button>
+                  {% endif %}
+                </form>
+              </td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="5" class="text-secondary">No courses are available yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}

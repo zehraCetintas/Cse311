@@ -1,11 +1,17 @@
 from collections import defaultdict
 
+from django.db import transaction
+from django.db.models import F
+from django.utils import timezone
+
 from main.models import (
     AssessmentToLO,
     Course,
+    CourseScoreState,
     LOToPO,
     ProgramOutcome,
     StudentGrade,
+    StudentPOScore,
 )
 
 
@@ -85,14 +91,14 @@ def compute_student_scores(course_ids=None):
 
 
 def department_po_averages(exclude_prefix="ACU"):
-    """Same logic as the PO averages in head_dashboard."""
+    """Same logic as the PO averages in head_dashboard, read from the summary table."""
     course_ids = list(
         Course.objects.exclude(code__istartswith=exclude_prefix).values_list("pk", flat=True)
     )
     sums = defaultdict(float)
     counts = defaultdict(int)
-    for data in compute_student_scores(course_ids).values():
-        for po_code, score in data["po"].items():
+    for po_scores in overall_scores_from_summary(course_ids).values():
+        for po_code, score in po_scores.items():
             sums[po_code] += score
             counts[po_code] += 1
     return {code: round(sums[code] / counts[code], 2) for code in counts}
@@ -114,17 +120,17 @@ def po_course_breakdown(po_code, exclude_prefix="ACU", threshold=50.0):
             {"code": m.learning_outcome.code, "weight": m.weight}
         )
 
-    scores = compute_student_scores(list(courses))
+    ensure_scores_fresh(list(courses))
+    values_by_course = defaultdict(list)
+    for course_id, score in StudentPOScore.objects.filter(
+            course_id__in=list(courses), program_outcome__code=po_code
+    ).values_list("course_id", "score"):
+        values_by_course[course_id].append(score)
     dept_average = department_po_averages(exclude_prefix).get(po_code)
 
     rows = []
     for course_id, course in courses.items():
-        values = [
-            data["courses"][course_id]["po"][po_code]
-            for data in scores.values()
-            if course_id in data["courses"]
-            and po_code in data["courses"][course_id]["po"]
-        ]
+        values = values_by_course[course_id]
         average = round(sum(values) / len(values), 2) if values else None
         rows.append(
             {
@@ -152,3 +158,111 @@ def uncovered_pos(exclude_prefix="ACU"):
         .values_list("program_outcome__code", flat=True)
     )
     return [po for po in ProgramOutcome.objects.order_by("code") if po.code not in covered]
+
+
+# ---------------------------------------------------------------------------
+# Summary table (StudentPOScore): precomputed PO scores, like a materialized view.
+# Writers call mark_courses_stale(); readers call ensure_scores_fresh(), which
+# recomputes only the courses whose data changed since the last refresh.
+# ---------------------------------------------------------------------------
+
+def mark_courses_stale(course_ids):
+    """Call after anything that changes a course's scores (grades, mappings)."""
+    course_ids = {course_id for course_id in course_ids if course_id is not None}
+    if course_ids:
+        # A course without a state row is already treated as stale.
+        CourseScoreState.objects.filter(course_id__in=course_ids).update(
+            version=F("version") + 1
+        )
+
+
+def ensure_scores_fresh(course_ids):
+    """Refresh the summary rows of every stale course in course_ids."""
+    course_ids = set(course_ids)
+    fresh = set(
+        CourseScoreState.objects.filter(
+            course_id__in=course_ids, refreshed_version=F("version")
+        ).values_list("course_id", flat=True)
+    )
+    stale = course_ids - fresh
+    if stale:
+        refresh_course_scores(stale)
+
+
+def refresh_course_scores(course_ids):
+    """Recompute the summary rows of the given courses in one transaction."""
+    course_ids = set(Course.objects.filter(pk__in=course_ids).values_list("pk", flat=True))
+    if not course_ids:
+        return
+    with transaction.atomic():
+        states = {
+            state.course_id: state
+            for state in CourseScoreState.objects.select_for_update().filter(
+                course_id__in=course_ids
+            )
+        }
+        rows = _summary_rows(course_ids)
+        StudentPOScore.objects.filter(course_id__in=course_ids).delete()
+        StudentPOScore.objects.bulk_create(rows)
+        now = timezone.now()
+        for course_id in course_ids:
+            state = states.get(course_id)
+            if state is None:
+                CourseScoreState.objects.create(
+                    course_id=course_id, version=1, refreshed_version=1, refreshed_at=now
+                )
+            else:
+                # Use the version read at the start: a change made meanwhile
+                # leaves the course stale, so it is refreshed again next time.
+                CourseScoreState.objects.filter(pk=state.pk).update(
+                    refreshed_version=state.version, refreshed_at=now
+                )
+
+
+def _summary_rows(course_ids):
+    """Build StudentPOScore rows (course PO score + its weight) for the courses."""
+    po_ids = dict(ProgramOutcome.objects.values_list("code", "pk"))
+    mappings = defaultdict(list)  # course_id -> [(lo_id, po_code, weight)]
+    for lo_id, course_id, po_code, weight in LOToPO.objects.filter(
+        learning_outcome__course_id__in=course_ids
+    ).values_list(
+        "learning_outcome_id", "learning_outcome__course_id", "program_outcome__code", "weight"
+    ):
+        mappings[course_id].append((lo_id, po_code, weight))
+
+    rows = []
+    for student_id, data in compute_student_scores(list(course_ids)).items():
+        for course_id, course_data in data["courses"].items():
+            weights = defaultdict(float)
+            for lo_id, po_code, weight in mappings[course_id]:
+                if course_data["lo"].get(lo_id) is not None and po_code in course_data["po"]:
+                    weights[po_code] += weight
+            for po_code, weight in weights.items():
+                if weight:
+                    rows.append(
+                        StudentPOScore(
+                            student_id=student_id,
+                            course_id=course_id,
+                            program_outcome_id=po_ids[po_code],
+                            score=course_data["po"][po_code],
+                            weight=weight,
+                        )
+                    )
+    return rows
+
+
+def overall_scores_from_summary(course_ids):
+    """{student_id: {po_code: overall PO score}} over the given courses."""
+    ensure_scores_fresh(course_ids)
+    weighted = defaultdict(float)
+    weights = defaultdict(float)
+    for student_id, po_code, score, weight in StudentPOScore.objects.filter(
+        course_id__in=course_ids
+    ).values_list("student_id", "program_outcome__code", "score", "weight"):
+        weighted[student_id, po_code] += score * weight
+        weights[student_id, po_code] += weight
+    result = defaultdict(dict)
+    for (student_id, po_code), weight in weights.items():
+        if weight:
+            result[student_id][po_code] = weighted[student_id, po_code] / weight
+    return dict(result)

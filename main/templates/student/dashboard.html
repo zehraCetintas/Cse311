@@ -17,6 +17,7 @@
         </div>
       {% endfor %}
     </section>
+
   {% endif %}
 
   {% if students is not None %}
@@ -67,11 +68,11 @@
             <div class="h5 mb-0">{{ student.student_number }}</div>
           </div>
           <div class="col-md">
-            <div class="small text-secondary">Faculty · Fakülte</div>
+            <div class="small text-secondary">Faculty</div>
             <div class="h6 mb-0">{{ faculty }}</div>
           </div>
           <div class="col-md">
-            <div class="small text-secondary">Department · Bölüm</div>
+            <div class="small text-secondary">Department</div>
             <div class="h5 mb-0">{{ department }}</div>
           </div>
         </div>
@@ -94,6 +95,56 @@
         </ul>
         {{ po_labels|json_script:"po-labels-data" }}
         {{ po_scores|json_script:"po-scores-data" }}
+      </div>
+    </section>
+
+    <section id="academic-breakdown" class="card shadow-sm mb-4">
+      <div class="card-header bg-white py-3">
+        <h2 class="h4 mb-0">Academic Breakdown</h2>
+      </div>
+      <div class="card-body">
+        {% if course_breakdowns %}
+          <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0">
+              <thead>
+                <tr>
+                  <th scope="col">Course Code</th>
+                  <th scope="col">Course Title</th>
+                  <th scope="col">Assessment</th>
+                  <th scope="col">Weight</th>
+                  <th scope="col">Received Score</th>
+                  <th scope="col">Course LO Achievements</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for breakdown in course_breakdowns %}
+                  {% for grade in breakdown.grades %}
+                    <tr>
+                      <td class="text-nowrap">{{ breakdown.course.code }}</td>
+                      <td>{{ breakdown.course.title }}</td>
+                      <td>{{ grade.assessment.name }}</td>
+                      <td>{{ grade.assessment.weight|floatformat:2 }}%</td>
+                      <td><span class="fw-semibold">{{ grade.score }}</span></td>
+                      <td>
+                        {% for lo_code, lo_score in breakdown.lo_scores.items %}
+                          {% if lo_score is not None %}
+                            <span class="badge rounded-pill text-bg-primary me-1 mb-1">{{ lo_code }}: {{ lo_score|floatformat:2 }}%</span>
+                          {% else %}
+                            <span class="badge rounded-pill text-bg-secondary me-1 mb-1">{{ lo_code }}: Not graded</span>
+                          {% endif %}
+                        {% empty %}
+                          <span class="text-secondary">No learning outcomes</span>
+                        {% endfor %}
+                      </td>
+                    </tr>
+                  {% endfor %}
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% else %}
+          <p class="text-secondary mb-0">There are no assessment scores available yet.</p>
+        {% endif %}
       </div>
     </section>
 
@@ -125,56 +176,6 @@
           <p id="no-learning-outcomes" class="text-secondary mb-0 d-none">No learning outcomes are available for this course.</p>
         {% else %}
           <p class="text-secondary mb-0">No learning outcomes are available for your enrolled courses.</p>
-        {% endif %}
-      </div>
-    </section>
-
-    <section id="academic-breakdown" class="card shadow-sm">
-      <div class="card-header bg-white py-3">
-        <h2 class="h4 mb-0">Academic Breakdown</h2>
-      </div>
-      <div class="card-body">
-        {% if course_breakdowns %}
-          <div class="table-responsive">
-            <table class="table table-hover align-middle mb-0">
-              <thead>
-                <tr>
-                  <th scope="col">Course Code</th>
-                  <th scope="col">Course Title</th>
-                  <th scope="col">Assessment</th>
-                  <th scope="col">Weight</th>
-                  <th scope="col">Received Score</th>
-                  <th scope="col">Course LO Achievements</th>
-                </tr>
-              </thead>
-              <tbody>
-                {% for breakdown in course_breakdowns %}
-                  {% for grade in breakdown.grades %}
-                    <tr>
-                      <td class="text-nowrap">{{ breakdown.course.code }}</td>
-                      <td>{{ breakdown.course.title }}</td>
-                      <td>{{ grade.assessment.name }}</td>
-                      <td>{{ grade.assessment.weight|floatformat:2 }}%</td>
-                      <td><span class="fw-semibold">{{ grade.score|floatformat:2 }}%</span></td>
-                      <td>
-                        {% for lo_code, lo_score in breakdown.lo_scores.items %}
-                          {% if lo_score is not None %}
-                            <span class="badge rounded-pill text-bg-primary me-1 mb-1">{{ lo_code }}: {{ lo_score|floatformat:2 }}%</span>
-                          {% else %}
-                            <span class="badge rounded-pill text-bg-secondary me-1 mb-1">{{ lo_code }}: Not graded</span>
-                          {% endif %}
-                        {% empty %}
-                          <span class="text-secondary">No learning outcomes</span>
-                        {% endfor %}
-                      </td>
-                    </tr>
-                  {% endfor %}
-                {% endfor %}
-              </tbody>
-            </table>
-          </div>
-        {% else %}
-          <p class="text-secondary mb-0">There are no assessment scores available yet.</p>
         {% endif %}
       </div>
     </section>
