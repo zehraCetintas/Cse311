@@ -113,7 +113,50 @@
       <h2 class="h4 mb-0">Course-to-Instructor Assignment Workspace</h2>
       <p class="small text-secondary mb-0 mt-1">Assign each department course to a registered instructor. An instructor may own multiple courses.</p>
     </div>
-    <div class="card-body">
+   <div class="card-body">
+     <form method="get" action="" class="row g-2 mb-3 align-items-end">
+  <div class="col-md-4">
+    <label for="q" class="form-label">Search Course</label>
+    <input type="text" id="q" name="q" value="{{ search_query|default:'' }}" class="form-control" placeholder="Course code or title...">
+  </div>
+
+  <div class="col-md-3">
+    <label for="instructor" class="form-label">Instructor</label>
+    <select id="instructor" name="instructor" class="form-select">
+      <option value="">All</option>
+      {% for inst in instructors %}
+        <option value="{{ inst.id }}" {% if instructor_filter|stringformat:"s" == inst.id|stringformat:"s" %}selected{% endif %}>
+          {{ inst.get_full_name|default:inst.username }}
+        </option>
+      {% endfor %}
+    </select>
+  </div>
+
+  <div class="col-md-2">
+    <label for="status" class="form-label">Status</label>
+    <select id="status" name="status" class="form-select">
+      <option value="">All</option>
+      <option value="risk" {% if status_filter == "risk" %}selected{% endif %}>At Risk</option>
+      <option value="ok" {% if status_filter == "ok" %}selected{% endif %}>OK</option>
+    </select>
+  </div>
+
+  <div class="col-md-3">
+    <label for="sort" class="form-label">Sort By</label>
+    <select id="sort" name="sort" class="form-select">
+      <option value="">Default</option>
+      <option value="code_asc" {% if sort_by == "code_asc" %}selected{% endif %}>Course Code (A–Z)</option>
+      <option value="code_desc" {% if sort_by == "code_desc" %}selected{% endif %}>Course Code (Z–A)</option>
+      <option value="score_asc" {% if sort_by == "score_asc" %}selected{% endif %}>Score (Low to High)</option>
+      <option value="score_desc" {% if sort_by == "score_desc" %}selected{% endif %}>Score (High to Low)</option>
+    </select>
+  </div>
+
+  <div class="col-12 d-flex gap-2 mt-2">
+    <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+    <a href="?" class="btn btn-outline-secondary btn-sm">Reset</a>
+  </div>
+</form>
       <div class="table-responsive">
         <table class="table table-hover align-middle mb-0">
           <thead>
