@@ -53,6 +53,22 @@ class HeadDashboardSummaryTestCase(AnalyticsDataMixin, TestCase):
         # PO3 is not mapped; PO4 is mapped only to the excluded ACU course.
         self.assertEqual(averages[2:4], [None, None])
 
+    def test_search_does_not_change_department_metrics(self):
+        other = Course.objects.create(code="CSE 312", title="Databases")
+        outcome = LearningOutcome.objects.create(course=other, code="LO1", description="Model data.")
+        LOToPO.objects.create(learning_outcome=outcome, program_outcome=self.po1, weight=100.0)
+        final = Assessment.objects.create(course=other, name="Final", weight=100.0)
+        StudentGrade.objects.create(student=self.can, assessment=final, score=0.0)
+        everything = self.client.get(reverse("head_dashboard")).context
+
+        searched = self.client.get(reverse("head_dashboard"), {"q": "CSE 311"}).context
+
+        self.assertEqual(searched["po_averages"], everything["po_averages"])
+        self.assertEqual(searched["total_courses"], everything["total_courses"])
+        self.assertEqual(searched["total_courses"], 2)
+        # The search still filters the course table.
+        self.assertEqual([item["course"] for item in searched["course_audit"]], [self.course])
+
     def test_averages_update_after_a_grade_changes(self):
         self._po_averages()  # fills the summary table
         grade = StudentGrade.objects.get(student=self.can, assessment__name="Midterm")

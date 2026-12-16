@@ -918,6 +918,7 @@ def head_dashboard(request):
         .prefetch_related("assessments", "assessments__student_grades")
         .order_by("code")
     )
+    all_courses = list(courses)
     search_query = request.GET.get("q", "").strip()
     if search_query:
         courses = [
@@ -1002,7 +1003,8 @@ def head_dashboard(request):
         course_audit.sort(key=lambda item: item["student_count"])
 
     po_labels = [f"PO{number}" for number in range(1, 12)]
-    course_ids = [course.pk for course in courses]
+    # Department PO metrics use every course, not only the ones matching the search (#27).
+    course_ids = [course.pk for course in all_courses]
 
     # Graded courses whose assessments have no Assessment->LO weights yet get the
     # default equal split first, the same as the per-student calculator does.
@@ -1019,7 +1021,7 @@ def head_dashboard(request):
         .values_list("learning_outcome__course_id", flat=True)
         .distinct()
     )
-    for course in courses:
+    for course in all_courses:
         if course.pk in graded_course_ids and course.pk in mapped_course_ids:
             ensure_default_assessment_lo_mappings(course)
 
@@ -1072,7 +1074,7 @@ def head_dashboard(request):
         request,
         "faculty_head/dashboard.html",
         {
-            "total_courses": len(courses),
+            "total_courses": len(all_courses),
             "total_instructors": User.objects.filter(
                 role=User.Role.INSTRUCTOR, is_active=True
             ).count(),
@@ -1093,6 +1095,8 @@ def head_dashboard(request):
             "sort_by": sort_by,
         },
     )
+
+
 @login_required
 @require_POST
 def recalculate_course_po_mappings(request, course_id):
