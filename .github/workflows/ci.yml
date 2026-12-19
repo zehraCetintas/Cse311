@@ -18,6 +18,9 @@ jobs:
       - name: Check out code
         uses: actions/checkout@v4
 
+      - name: Check that .env is git-ignored
+        run: git check-ignore --quiet .env || { echo "::error file=.gitignore::.env is not ignored; secrets could be committed"; exit 1; }
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
