@@ -1004,6 +1004,52 @@ class GradeImporterTestCase(TestCase):
             77,
         )
 
+    def test_duplicate_student_rows_reject_import_without_crashing(self):
+        excel_file = self.create_excel_in_memory([
+            ["S101", 70.0],
+            ["S102", 80.0],
+            ["S101", 90.0],
+        ])
+
+        result = GradeImporterService.import_excel_grades(self.midterm, excel_file)
+
+        self.assertFalse(result["success"])
+        self.assertIn(
+            "Row 4: Student 'S101' appears more than once in the file (first on row 2).",
+            result["errors"],
+        )
+        self.assertEqual(StudentGrade.objects.filter(assessment=self.midterm).count(), 0)
+
+    def test_same_student_by_number_and_by_name_counts_as_duplicate(self):
+        excel_file = self.create_excel_in_memory(
+            [["S101", None, 70.0], [None, "Ali Yılmaz", 90.0]],
+            header=("Student ID", "Full Name", "Grade"),
+        )
+
+        result = GradeImporterService.import_excel_grades(self.midterm, excel_file)
+
+        self.assertFalse(result["success"])
+        self.assertIn(
+            "Row 3: Student 'S101' appears more than once in the file (first on row 2).",
+            result["errors"],
+        )
+        self.assertEqual(StudentGrade.objects.filter(assessment=self.midterm).count(), 0)
+
+    def test_duplicate_rows_do_not_overwrite_existing_grade(self):
+        StudentGrade.objects.create(student=self.student1, assessment=self.midterm, score=55.0)
+        excel_file = self.create_excel_in_memory([
+            ["S101", 70.0],
+            ["S101", 90.0],
+        ])
+
+        result = GradeImporterService.import_excel_grades(self.midterm, excel_file)
+
+        self.assertFalse(result["success"])
+        self.assertEqual(
+            StudentGrade.objects.get(student=self.student1, assessment=self.midterm).score,
+            55.0,
+        )
+
 
 from django.urls import reverse
 
@@ -1167,6 +1213,30 @@ class InstructorDashboardViewTestCase(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertFalse(
             StudentGrade.objects.filter(assessment=foreign_assessment).exists()
+        )
+
+    def test_grade_upload_with_duplicate_rows_shows_error_instead_of_crashing(self):
+        student = Student.objects.create(
+            student_number="S311", first_name="Ada", last_name="Lovelace"
+        )
+        student.enrolled_courses.add(self.course)
+        self.client.force_login(self.instructor)
+
+        response = self.client.post(
+            reverse("upload_grades"),
+            {
+                "course_id": self.course.pk,
+                "assessment_id": self.assessment.pk,
+                "grades_file": self._excel_upload([["S311", 80.0], ["S311", 90.0]]),
+            },
+            follow=True,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "No grades were imported")
+        self.assertContains(response, "appears more than once in the file")
+        self.assertFalse(
+            StudentGrade.objects.filter(student=student, assessment=self.assessment).exists()
         )
 
     @patch("main.views.BolognaScraperService.scrape_course_data")
