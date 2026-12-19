@@ -181,6 +181,9 @@ class StudentDashboardForStaffTestCase(TestCase):
             username="instructor", password="test-password", role=User.Role.INSTRUCTOR
         )
         self.student = Student.objects.create(student_number="1001", first_name="Elif", last_name="Cato")
+        # Instructors only see students of their own courses.
+        course = Course.objects.create(code="CSE 311", title="Software", instructor=self.instructor)
+        self.student.enrolled_courses.add(course)
         self.client.force_login(self.instructor)
 
     def test_staff_without_student_id_see_student_picker(self):

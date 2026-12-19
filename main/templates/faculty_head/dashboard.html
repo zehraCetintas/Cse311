@@ -108,6 +108,53 @@
     </div>
   </section>
 
+  {% if pending_instructors %}
+    <section class="card shadow-sm border-warning mb-4" id="pending-instructors">
+      <div class="card-header bg-white py-3">
+        <h2 class="h4 mb-0">Instructor registrations awaiting approval</h2>
+        <p class="small text-secondary mb-0 mt-1">Instructors can see student grades, so a new instructor account can log in only after you approve it.</p>
+      </div>
+      <div class="card-body">
+        <div class="table-responsive">
+          <table class="table align-middle mb-0">
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col">Email</th>
+                <th scope="col">Staff number</th>
+                <th scope="col">Registered</th>
+                <th scope="col" class="text-end">Decision</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for pending in pending_instructors %}
+                <tr>
+                  <td>{{ pending.get_full_name|default:pending.username }}</td>
+                  <td>{{ pending.email }}</td>
+                  <td>{{ pending.username }}</td>
+                  <td>{{ pending.date_joined|date:"d M Y H:i" }}</td>
+                  <td class="text-end">
+                    <div class="d-inline-flex gap-2">
+                      <form method="post" action="{% url 'approve_instructor' pending.pk %}">
+                        {% csrf_token %}
+                        <button type="submit" class="btn btn-success btn-sm">Approve</button>
+                      </form>
+                      <form method="post" action="{% url 'reject_instructor' pending.pk %}"
+                            onsubmit="return confirm('Reject and delete this instructor registration?');">
+                        {% csrf_token %}
+                        <button type="submit" class="btn btn-outline-danger btn-sm">Reject</button>
+                      </form>
+                    </div>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  {% endif %}
+
   <section class="card shadow-sm">
     <div class="card-header bg-white py-3">
       <h2 class="h4 mb-0">Course-to-Instructor Assignment Workspace</h2>

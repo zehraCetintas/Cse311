@@ -2001,7 +2001,7 @@ class AuthenticationViewTestCase(TestCase):
         mocked_number.assert_called_once()
 
     @patch("main.views.random.randint", return_value=234567891)
-    def test_instructor_registration_creates_active_login_account(
+    def test_instructor_registration_waits_for_head_approval(
         self, mocked_number
     ):
         response = self.client.post(
@@ -2017,15 +2017,15 @@ class AuthenticationViewTestCase(TestCase):
 
         user = User.objects.get(username="234567891")
         self.assertEqual(user.role, User.Role.INSTRUCTOR)
-        self.assertTrue(user.is_active)
+        self.assertFalse(user.is_active)
         self.assertEqual(user.first_name, "Deniz")
         self.assertEqual(user.last_name, "Yılmaz")
         self.assertFalse(Student.objects.filter(student_number=user.username).exists())
-        self.assertContains(response, "Instructor Registration Successful!")
+        self.assertContains(response, "Instructor registration received!")
         credential_message = next(
             message
             for message in response.context["messages"]
-            if "Instructor Registration Successful!" in str(message)
+            if "Instructor registration received!" in str(message)
         )
         temporary_password = str(credential_message).split(
             "Temporary Password: ", 1
@@ -2037,11 +2037,32 @@ class AuthenticationViewTestCase(TestCase):
         self.assertRegex(temporary_password, r"[a-z]")
         self.assertRegex(temporary_password, r"\d")
         self.assertRegex(temporary_password, r"^[A-Za-z0-9]+$")
-        self.assertEqual(
-            authenticate(username=user.username, password=temporary_password),
-            user,
+        self.assertTrue(user.check_password(temporary_password))
+        # Not approved yet: the account cannot log in.
+        self.assertIsNone(
+            authenticate(username=user.username, password=temporary_password)
         )
         mocked_number.assert_called_once()
+
+        self.client.get(reverse("login"))
+        login_response = self.client.post(
+            reverse("login"),
+            {
+                "number": user.username,
+                "password": temporary_password,
+                "captcha_answer": self.client.session["captcha_result"],
+            },
+        )
+        self.assertEqual(login_response.status_code, 200)
+        self.assertContains(login_response, "waiting for approval")
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+        head = User.objects.create_user(
+            username="approving-head", password="test-password", role=User.Role.HEAD_OF_FACULTY
+        )
+        self.client.force_login(head)
+        self.client.post(reverse("approve_instructor", args=[user.pk]))
+        self.client.logout()
 
         self.client.get(reverse("login"))
         login_response = self.client.post(
