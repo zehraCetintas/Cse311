@@ -14,7 +14,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from cse311_project.env import env_bool, env_list, secret_key
+from cse311_project.env import email_mailers, env_bool, env_list, env_str, secret_key
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -136,9 +136,12 @@ MEDIA_ROOT = BASE_DIR / 'media'
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
+# Printed to the console unless an SMTP server is set (see .env.example).
 
-MAILERS = {
-    'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
-    },
-}
+MAILERS = email_mailers()
+DEFAULT_FROM_EMAIL = env_str(
+    'DJANGO_DEFAULT_FROM_EMAIL', 'Academic Information System <no-reply@localhost>'
+)
+
+# Password reset links expire after 1 hour.
+PASSWORD_RESET_TIMEOUT = 60 * 60

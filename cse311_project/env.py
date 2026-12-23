@@ -37,6 +37,34 @@ def env_list(name, default=()):
     return items or list(default)
 
 
+def env_str(name, default=""):
+    value = os.environ.get(name, "").strip()
+    return value or default
+
+
+def email_mailers():
+    """MAILERS setting: send through SMTP when DJANGO_EMAIL_HOST is set,
+    otherwise print emails to the console (fine for local development)."""
+    host = env_str("DJANGO_EMAIL_HOST")
+    if not host:
+        return {"default": {"BACKEND": "django.core.mail.backends.console.EmailBackend"}}
+    port = env_str("DJANGO_EMAIL_PORT", "587")
+    if not port.isdecimal():
+        raise ImproperlyConfigured(f"DJANGO_EMAIL_PORT must be a number, got {port!r}.")
+    return {
+        "default": {
+            "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+            "OPTIONS": {
+                "host": host,
+                "port": int(port),
+                "username": env_str("DJANGO_EMAIL_HOST_USER"),
+                "password": env_str("DJANGO_EMAIL_HOST_PASSWORD"),
+                "use_tls": env_bool("DJANGO_EMAIL_USE_TLS", default=True),
+            },
+        }
+    }
+
+
 def secret_key(debug):
     key = os.environ.get("DJANGO_SECRET_KEY", "").strip()
     if key:

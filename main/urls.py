@@ -7,6 +7,11 @@ from main import views
 urlpatterns = [
     path("", views.login_view, name="login"),
     path("reset-password/", views.reset_password, name="reset_password"),
+    path(
+        "reset-password/<uidb64>/<token>/",
+        views.PasswordResetConfirmLinkView.as_view(),
+        name="password_reset_confirm",
+    ),
     path("register/", views.register_student, name="register_student"),
     path("instructor/", views.instructor_dashboard, name="instructor_dashboard"),
     path("instructor/assessment-lo-mappings/", views.save_assessment_lo_mappings, name="save_assessment_lo_mappings"),

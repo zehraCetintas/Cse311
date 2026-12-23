@@ -61,6 +61,13 @@ Deployment-specific settings are read from environment variables, or from a `.en
 | `DJANGO_SECRET_KEY` | development-only key | **Required when `DJANGO_DEBUG=false`**; the project refuses to start without it |
 | `DJANGO_ALLOWED_HOSTS` | empty | Comma-separated host names, e.g. `example.com,www.example.com` |
 | `DJANGO_CSRF_TRUSTED_ORIGINS` | empty | Comma-separated origins, e.g. `https://example.com` |
+| `DJANGO_EMAIL_HOST` | empty | SMTP server for password reset emails. When empty, emails are printed to the console where `runserver` runs |
+| `DJANGO_EMAIL_PORT` | `587` | SMTP port |
+| `DJANGO_EMAIL_HOST_USER` / `DJANGO_EMAIL_HOST_PASSWORD` | empty | SMTP login (for Gmail, use an app password) |
+| `DJANGO_EMAIL_USE_TLS` | `true` | Use TLS for SMTP |
+| `DJANGO_DEFAULT_FROM_EMAIL` | `Academic Information System <no-reply@localhost>` | Sender address of the emails |
+
+**Password reset:** "Forgot your password?" asks for the account's email address and sends a one-time link that expires after 1 hour. The page shows the same message whether or not the address belongs to an account.
 
 ## Demo data
 
