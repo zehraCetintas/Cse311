@@ -7,20 +7,11 @@ from bs4 import BeautifulSoup
 from django.db import transaction
 
 from main.models import Assessment, Course, LearningOutcome
-from main.services.po_matcher import map_course_los_to_pos
-
-
-EXCLUDED_COURSE_CODES = frozenset(
-    """
-    MBG042 MBG043 MBG044 MBG045 MBG046 MBG047 MBG048 MBG049 MBG050
-    MBG051 MBG052 MBG053 MBG054 MBG055 MBG056 MBG057 MBG058 MBG059
-    MBG060 MBG061 MBG062 MBG063 MBG442
-    MESR204 MESR206 MESR208 MESR210 MESR212 MESR214 MESR216 MESR218 MESR220
-    MTH101 MTH102 MTH103 MTH104 MTH105 MTH106 MTH201
-    OHS001 OHS002
-    EMLP203 EMLP205 EMLP207 EMLP209
-    """.split()
+from main.services.course_scope import (
+    EXCLUDED_COURSE_CODES,
+    EXCLUDED_COURSE_PREFIXES,
 )
+from main.services.po_matcher import map_course_los_to_pos
 
 
 class BolognaScraperService:
@@ -125,7 +116,7 @@ class BolognaScraperService:
     @staticmethod
     def _is_excluded_course_code(value: str) -> bool:
         code = BolognaScraperService._normalize_course_code(value).upper()
-        return code.startswith(("ACU", "MED", "EMED")) or code in EXCLUDED_COURSE_CODES
+        return code.startswith(EXCLUDED_COURSE_PREFIXES) or code in EXCLUDED_COURSE_CODES
 
     @staticmethod
     def is_component_assessment(name: str) -> bool:
