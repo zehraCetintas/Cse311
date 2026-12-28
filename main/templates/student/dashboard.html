@@ -42,14 +42,6 @@
   {% endif %}
 
   {% if student %}
-    {% if request.user.role == "STUDENT" %}
-      <section id="course-enrollment" class="card shadow-sm mb-4">
-        <div class="card-header bg-white py-3"><h2 class="h4 mb-0">Course Selection / Enrollment</h2></div>
-        <div class="table-responsive"><table class="table table-hover align-middle mb-0"><thead><tr><th>Course Code</th><th>Course Title</th><th>Assigned Instructor</th><th>Action</th></tr></thead><tbody>
-          {% for course in available_courses %}<tr><td>{{ course.code }}</td><td>{{ course.title }}</td><td>{% if course.instructor %}{{ course.instructor.get_full_name|default:course.instructor.username }}{% else %}-{% endif %}</td><td><form method="post" action="{% url 'student_course_enrollment' %}">{% csrf_token %}<input type="hidden" name="course_id" value="{{ course.pk }}">{% if course in enrolled_courses %}<button class="btn btn-sm btn-outline-secondary" name="action" value="drop">Drop</button>{% else %}<button class="btn btn-sm btn-primary" name="action" value="enroll">Enroll</button>{% endif %}</form></td></tr>{% empty %}<tr><td colspan="4" class="text-secondary">No courses are available yet.</td></tr>{% endfor %}
-        </tbody></table></div>
-      </section>
-    {% endif %}
     <section class="card shadow-sm mb-4">
       <div class="card-header bg-white py-3">
         <h2 class="h4 mb-0">Academic Identity Card</h2>
@@ -106,39 +98,7 @@
       </div>
     </section>
 
-    <section id="learning-outcomes" class="card shadow-sm mb-4">
-      <div class="card-header bg-white py-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
-        <h2 class="h4 mb-0">Learning Outcomes</h2>
-        <div>
-          <label for="lo-course-filter" class="visually-hidden">Filter learning outcomes by course</label>
-          <select id="lo-course-filter" class="form-select form-select-sm">
-            <option value="">All enrolled courses</option>
-            {% for course in enrolled_courses %}
-              <option value="{{ course.pk }}">{{ course.code }} · {{ course.title }}</option>
-            {% endfor %}
-          </select>
-        </div>
-      </div>
-      <div class="card-body">
-        {% if learning_outcomes %}
-          <div id="learning-outcome-list" class="row row-cols-1 row-cols-md-2 g-3">
-            {% for outcome in learning_outcomes %}
-              <div class="col learning-outcome-item" data-course-id="{{ outcome.course_id }}">
-                <article class="border rounded p-3 h-100">
-                  <div class="small text-primary fw-semibold">{{ outcome.course.code }} · {{ outcome.code }}</div>
-                  <p class="mb-0">{{ outcome.description }}</p>
-                </article>
-              </div>
-            {% endfor %}
-          </div>
-          <p id="no-learning-outcomes" class="text-secondary mb-0 d-none">No learning outcomes are available for this course.</p>
-        {% else %}
-          <p class="text-secondary mb-0">No learning outcomes are available for your enrolled courses.</p>
-        {% endif %}
-      </div>
-    </section>
-
-    <section id="academic-breakdown" class="card shadow-sm">
+    <section id="academic-breakdown" class="card shadow-sm mb-4">
       <div class="card-header bg-white py-3">
         <h2 class="h4 mb-0">Academic Breakdown</h2>
       </div>
@@ -184,6 +144,38 @@
           </div>
         {% else %}
           <p class="text-secondary mb-0">There are no assessment scores available yet.</p>
+        {% endif %}
+      </div>
+    </section>
+
+    <section id="learning-outcomes" class="card shadow-sm mb-4">
+      <div class="card-header bg-white py-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <h2 class="h4 mb-0">Learning Outcomes</h2>
+        <div>
+          <label for="lo-course-filter" class="visually-hidden">Filter learning outcomes by course</label>
+          <select id="lo-course-filter" class="form-select form-select-sm">
+            <option value="">All enrolled courses</option>
+            {% for course in enrolled_courses %}
+              <option value="{{ course.pk }}">{{ course.code }} · {{ course.title }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="card-body">
+        {% if learning_outcomes %}
+          <div id="learning-outcome-list" class="row row-cols-1 row-cols-md-2 g-3">
+            {% for outcome in learning_outcomes %}
+              <div class="col learning-outcome-item" data-course-id="{{ outcome.course_id }}">
+                <article class="border rounded p-3 h-100">
+                  <div class="small text-primary fw-semibold">{{ outcome.course.code }} · {{ outcome.code }}</div>
+                  <p class="mb-0">{{ outcome.description }}</p>
+                </article>
+              </div>
+            {% endfor %}
+          </div>
+          <p id="no-learning-outcomes" class="text-secondary mb-0 d-none">No learning outcomes are available for this course.</p>
+        {% else %}
+          <p class="text-secondary mb-0">No learning outcomes are available for your enrolled courses.</p>
         {% endif %}
       </div>
     </section>

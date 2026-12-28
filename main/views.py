@@ -12,9 +12,11 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth import authenticate, login
 from django.views.decorators.http import require_POST
 from django.core.validators import validate_email
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.http import HttpResponse, HttpResponseForbidden, HttpResponseNotAllowed
+from django.db.models import Value
+from django.db.models.functions import Replace, Upper
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from openpyxl.utils.exceptions import InvalidFileException
@@ -30,8 +32,11 @@ from main.models import (
     StudentGrade,
     User,
 )
-from main.services.bologna_scraper import BolognaScraperService
-from main.services.calculator import POCalculator
+from main.services.bologna_scraper import (
+    EXCLUDED_COURSE_CODES,
+    BolognaScraperService,
+)
+from main.services.calculator import POCalculator, ensure_default_assessment_lo_mappings
 from main.services.grade_importer import GradeImporterService
 from main.services import analytics as analytics_service
 from main.services.po_matcher import map_course_los_to_pos
@@ -84,7 +89,15 @@ def login_view(request):
                 request, username=username, password=password
             )
             if user is None:
-                messages.error(request, "The number or password is incorrect.")
+                pending = _pending_instructors().filter(username=username).first()
+                if pending is not None and pending.check_password(password):
+                    messages.error(
+                        request,
+                        "Your instructor account is waiting for approval "
+                        "by the head of department.",
+                    )
+                else:
+                    messages.error(request, "The number or password is incorrect.")
             elif not user.is_active:
                 messages.error(request, "This account is inactive.")
             else:
@@ -167,6 +180,13 @@ def reset_password(request):
     )
 
 
+def _pending_instructors():
+    """Instructor registrations the head of department has not approved yet."""
+    return User.objects.filter(
+        role=User.Role.INSTRUCTOR, is_active=False, last_login__isnull=True
+    )
+
+
 def _generate_temporary_password():
     required_chars = (
         secrets.choice(string.ascii_uppercase),
@@ -224,7 +244,9 @@ def register_student(request):
                     first_name=first_name,
                     last_name=last_name,
                     role=role,
-                    is_active=True,
+                    # Instructor accounts can see student grades, so they
+                    # stay inactive until a head of faculty approves them.
+                    is_active=role == User.Role.STUDENT,
                 )
                 user.set_password(temporary_password)
                 user.save()
@@ -243,7 +265,8 @@ def register_student(request):
         if role == User.Role.INSTRUCTOR:
             messages.success(
                 request,
-                "Instructor Registration Successful! "
+                "Instructor registration received! You can log in after the "
+                "head of department approves your account. "
                 f"Staff Number: {student_number}, "
                 f"Temporary Password: {temporary_password}.",
             )
@@ -276,8 +299,32 @@ def instructor_required(view):
     return wrapped_view
 
 
+# Values of the Status and Sort By menus on the head dashboard.
+COURSE_STATUS_FILTERS = ("compliant", "incomplete", "unconfigured")
+COURSE_SORT_OPTIONS = ("code_asc", "code_desc", "students_desc", "students_asc")
+
+
+def _exclude_unavailable_courses(queryset):
+    normalized_code = Upper(Replace("code", Value(" "), Value("")))
+    return (
+        queryset.annotate(_normalized_code=normalized_code)
+        .exclude(_normalized_code__startswith="ACU")
+        .exclude(_normalized_code__startswith="MED")
+        .exclude(_normalized_code__startswith="EMED")
+        .exclude(_normalized_code__in=EXCLUDED_COURSE_CODES)
+    )
+
+
 def _assigned_courses(user):
-    return Course.objects.filter(instructor=user).order_by("code")
+    return _exclude_unavailable_courses(
+        Course.objects.filter(instructor=user)
+    ).order_by("code")
+
+
+def _available_courses():
+    return _exclude_unavailable_courses(
+        Course.objects.select_related("instructor")
+    ).order_by("code")
 
 
 def _dashboard_redirect(course_id=None):
@@ -322,8 +369,6 @@ def instructor_dashboard(request):
     )
     assessment_lo_rows = []
     if selected_course:
-        from main.services.calculator import ensure_default_assessment_lo_mappings
-
         ensure_default_assessment_lo_mappings(selected_course)
         learning_outcomes = list(
             selected_course.learning_outcomes.order_by("code", "pk")
@@ -436,6 +481,8 @@ def save_assessment_lo_mappings(request):
                     if weight > 0
                 ]
             )
+        # bulk_create sends no signals, so mark the course here.
+        analytics_service.mark_courses_stale([course.pk])
 
     for student in course.enrolled_students.all():
         POCalculator.calculate_student_lo_scores(student, course)
@@ -549,6 +596,36 @@ def assign_course_instructor(request):
     return redirect("head_dashboard")
 
 
+def _require_head(user, action):
+    if user.role != User.Role.HEAD_OF_FACULTY and not user.is_superuser:
+        raise PermissionDenied(f"Only heads of faculty can {action}.")
+
+
+@login_required
+@require_POST
+def approve_instructor(request, user_id):
+    _require_head(request.user, "approve instructor accounts")
+    instructor = get_object_or_404(_pending_instructors(), pk=user_id)
+    instructor.is_active = True
+    instructor.save(update_fields=["is_active"])
+    messages.success(
+        request,
+        f"{instructor.get_full_name() or instructor.username} can now log in as an instructor.",
+    )
+    return redirect("head_dashboard")
+
+
+@login_required
+@require_POST
+def reject_instructor(request, user_id):
+    _require_head(request.user, "reject instructor accounts")
+    instructor = get_object_or_404(_pending_instructors(), pk=user_id)
+    name = instructor.get_full_name() or instructor.username
+    instructor.delete()
+    messages.success(request, f"The instructor registration of {name} was rejected.")
+    return redirect("head_dashboard")
+
+
 @instructor_required
 def upload_grades(request):
     course_id = _submitted_course_id(request)
@@ -624,13 +701,22 @@ def student_dashboard(request):
         User.Role.HEAD_OF_FACULTY,
         User.Role.INSTRUCTOR,
     ):
+        visible_students = Student.objects.all()
+        if request.user.role == User.Role.INSTRUCTOR:
+            # Instructors only see students who take or took their courses.
+            visible_students = (
+                visible_students.filter(enrolled_courses__instructor=request.user)
+                | visible_students.filter(
+                    grades__assessment__course__instructor=request.user
+                )
+            ).distinct()
         student_id = request.GET.get("student_id")
         if not student_id:
             return render(
                 request,
                 "student/dashboard.html",
                 {
-                    "students": Student.objects.order_by(
+                    "students": visible_students.order_by(
                         "last_name", "first_name", "student_number"
                     ),
                     "selected_student": None,
@@ -640,10 +726,9 @@ def student_dashboard(request):
                     "faculty": "Not specified",
                     "department": "Not specified",
                     "learning_outcomes": [],
-                    "available_courses": Course.objects.select_related("instructor").order_by("code"),
                 },
             )
-        student = get_object_or_404(Student, pk=student_id)
+        student = get_object_or_404(visible_students, pk=student_id)
     else:
         return HttpResponseForbidden(
             "Only students, instructors, and heads of faculty can access this page."
@@ -656,7 +741,11 @@ def student_dashboard(request):
     )
     course_ids = set(student.enrolled_courses.values_list("pk", flat=True))
     course_ids.update(grade.assessment.course_id for grade in grade_rows)
-    courses = list(Course.objects.filter(pk__in=course_ids).order_by("code"))
+    courses = list(_available_courses().filter(pk__in=course_ids))
+    if request.user.role == User.Role.INSTRUCTOR:
+        # An instructor sees the student's results in their own courses only.
+        courses = [course for course in courses if course.instructor_id == request.user.pk]
+    course_ids = {course.pk for course in courses}
     course_breakdowns = []
     course_lo_scores = {}
     course_po_scores = {}
@@ -731,18 +820,34 @@ def student_dashboard(request):
                 .select_related("course")
                 .order_by("course__code", "code")
             ),
-            "available_courses": Course.objects.select_related("instructor").order_by("code"),
         },
     )
 
 
 @login_required
-@require_POST
 def student_course_enrollment(request):
     if request.user.role != User.Role.STUDENT:
         return HttpResponseForbidden("Only students can change course enrollment.")
     student = get_object_or_404(Student, user=request.user)
-    course = get_object_or_404(Course, pk=request.POST.get("course_id"))
+    if request.method == "GET":
+        return render(
+            request,
+            "student/course_enrollment.html",
+            {
+                "student": student,
+                "enrolled_courses": list(
+                    student.enrolled_courses.order_by("code")
+                ),
+                "available_courses": _available_courses(),
+            },
+        )
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["GET", "POST"])
+
+    course = get_object_or_404(
+        _available_courses(),
+        pk=request.POST.get("course_id"),
+    )
     action = request.POST.get("action")
     if action == "enroll":
         student.enrolled_courses.add(course)
@@ -752,7 +857,7 @@ def student_course_enrollment(request):
         messages.success(request, f"Dropped {course.code}.")
     else:
         messages.error(request, "Choose a valid enrollment action.")
-    return redirect("student_dashboard")
+    return redirect("student_course_enrollment")
 
 
 @login_required
@@ -760,7 +865,9 @@ def student_grades(request):
     if request.user.role != User.Role.STUDENT:
         return HttpResponseForbidden("Only students can access grades.")
     student = get_object_or_404(Student, user=request.user)
-    courses = student.enrolled_courses.select_related("instructor").prefetch_related("assessments", "assessments__student_grades").order_by("code")
+    courses = _available_courses().filter(
+        pk__in=student.enrolled_courses.values("pk")
+    ).prefetch_related("assessments", "assessments__student_grades")
     rows = []
     for course in courses:
         assessments = BolognaScraperService.deduplicate_assessments(
@@ -860,6 +967,7 @@ def update_profile_picture(request):
 
 
 @login_required
+
 def head_dashboard(request):
     if (
         request.user.role != User.Role.HEAD_OF_FACULTY
@@ -870,19 +978,42 @@ def head_dashboard(request):
         )
 
     courses = list(
-        Course.objects.exclude(code__istartswith="ACU")
+        _exclude_unavailable_courses(Course.objects.all())
         .select_related("instructor")
         .prefetch_related("assessments", "assessments__student_grades")
         .order_by("code")
     )
+    all_courses = list(courses)
     search_query = request.GET.get("q", "").strip()
     if search_query:
         courses = [
-            course for course in courses
-            if search_query.lower() in course.code.lower() or search_query.lower() in course.title.lower()
+            course
+            for course in courses
+            if search_query.lower() in course.code.lower()
+            or search_query.lower() in course.title.lower()
         ]
+
+    instructor_filter = request.GET.get("instructor", "").strip()
+    status_filter = request.GET.get("status", "").strip()
+    sort_by = request.GET.get("sort", "code_asc").strip()
+    # Unknown values (e.g. from an old bookmark) are ignored instead of hiding every course.
+    if status_filter not in COURSE_STATUS_FILTERS:
+        status_filter = ""
+    if sort_by not in COURSE_SORT_OPTIONS:
+        sort_by = "code_asc"
+
     course_audit = []
     for course in courses:
+        if instructor_filter == "unassigned" and course.instructor is not None:
+            continue
+        if (
+            instructor_filter
+            and instructor_filter != "unassigned"
+            and instructor_filter.isdecimal()
+            and course.instructor_id != int(instructor_filter)
+        ):
+            continue
+
         assessments = BolognaScraperService.deduplicate_assessments(
             assessment
             for assessment in course.assessments.all()
@@ -896,6 +1027,20 @@ def head_dashboard(request):
             .count()
         )
         compliant = isclose(total_weight, 100, abs_tol=0.01)
+
+        if compliant:
+            status_code = "compliant"
+            status_label = "Compliant"
+        elif assessments:
+            status_code = "incomplete"
+            status_label = "Incomplete assessment weights"
+        else:
+            status_code = "unconfigured"
+            status_label = "No assessments configured"
+
+        if status_filter and status_filter != status_code:
+            continue
+
         course_audit.append(
             {
                 "course": course,
@@ -916,66 +1061,50 @@ def head_dashboard(request):
                 "assessment_total_weight": total_weight,
                 "assessment_weight_is_valid": compliant,
                 "student_count": student_count,
-                "status": (
-                    "Compliant"
-                    if compliant
-                    else "Incomplete assessment weights"
-                    if assessments
-                    else "No assessments configured"
-                ),
+                "status": status_label,
             }
         )
 
+    if sort_by == "code_desc":
+        course_audit.sort(key=lambda item: item["course"].code, reverse=True)
+    elif sort_by == "students_desc":
+        course_audit.sort(key=lambda item: item["student_count"], reverse=True)
+    elif sort_by == "students_asc":
+        course_audit.sort(key=lambda item: item["student_count"])
+
     po_labels = [f"PO{number}" for number in range(1, 12)]
+    # Department PO metrics use every course, not only the ones matching the search (#27).
+    course_ids = [course.pk for course in all_courses]
+
+    # Graded courses whose assessments have no Assessment->LO weights yet get the
+    # default equal split first, the same as the per-student calculator does.
+    graded_course_ids = set(
+        StudentGrade.objects.filter(assessment__course_id__in=course_ids)
+        .values_list("assessment__course_id", flat=True)
+        .distinct()
+    )
+    mapped_course_ids = set(
+        LOToPO.objects.filter(
+            learning_outcome__course_id__in=course_ids,
+            program_outcome__code__in=po_labels,
+        )
+        .values_list("learning_outcome__course_id", flat=True)
+        .distinct()
+    )
+    for course in all_courses:
+        if course.pk in graded_course_ids and course.pk in mapped_course_ids:
+            ensure_default_assessment_lo_mappings(course)
+
+    # PO scores are read from the precomputed summary table (services/analytics.py)
+    # instead of being recalculated student by student on every page load.
+    student_po_scores = analytics_service.overall_scores_from_summary(course_ids)
     po_score_totals = {label: 0.0 for label in po_labels}
     po_student_counts = {label: 0 for label in po_labels}
-    students_with_grades = Student.objects.filter(
-        grades__isnull=False
-    ).distinct()
-    outcome_mappings = LOToPO.objects.filter(
-        learning_outcome__course_id__in=[course.pk for course in courses],
-        program_outcome__code__in=po_labels,
-    ).select_related("learning_outcome", "program_outcome")
-    mappings_by_course = {}
-    for mapping in outcome_mappings:
-        mappings_by_course.setdefault(mapping.learning_outcome.course_id, []).append(
-            mapping
-        )
-    courses_by_id = {course.pk: course for course in courses}
-
-    for student in students_with_grades:
-        grades = StudentGrade.objects.filter(student=student).select_related(
-            "assessment"
-        )
-        student_course_ids = {
-            grade.assessment.course_id
-            for grade in grades
-            if grade.assessment.course_id in mappings_by_course
-        }
-        weighted_totals = {label: 0.0 for label in po_labels}
-        total_weights = {label: 0.0 for label in po_labels}
-        for course_id in student_course_ids:
-            course = courses_by_id[course_id]
-            lo_scores = POCalculator.calculate_student_lo_scores(student, course)
-            course_po_scores = POCalculator.calculate_student_po_scores_for_course(
-                student, course
-            )
-            for mapping in mappings_by_course[course_id]:
-                if lo_scores.get(mapping.learning_outcome.code) is None:
-                    continue
-                po_code = mapping.program_outcome.code
-                course_po_score = course_po_scores.get(po_code)
-                if course_po_score is None:
-                    continue
-                weighted_totals[po_code] += course_po_score * mapping.weight
-                total_weights[po_code] += mapping.weight
-
-        for po_code in po_labels:
-            if total_weights[po_code]:
-                po_score_totals[po_code] += (
-                    weighted_totals[po_code] / total_weights[po_code]
-                )
-                po_student_counts[po_code] += 1
+    for po_scores in student_po_scores.values():
+        for label in po_labels:
+            if label in po_scores:
+                po_score_totals[label] += po_scores[label]
+                po_student_counts[label] += 1
 
     po_averages = [
         round(po_score_totals[label] / po_student_counts[label], 2)
@@ -1011,12 +1140,11 @@ def head_dashboard(request):
         if overall_scores
         else None
     )
-
     return render(
         request,
         "faculty_head/dashboard.html",
         {
-            "total_courses": len(courses),
+            "total_courses": len(all_courses),
             "total_instructors": User.objects.filter(
                 role=User.Role.INSTRUCTOR, is_active=True
             ).count(),
@@ -1031,6 +1159,11 @@ def head_dashboard(request):
             "instructors": User.objects.filter(
                 role=User.Role.INSTRUCTOR, is_active=True
             ).order_by("first_name", "last_name", "username"),
+            "pending_instructors": _pending_instructors().order_by("date_joined"),
+            "search_query": search_query,
+            "instructor_filter": instructor_filter,
+            "status_filter": status_filter,
+            "sort_by": sort_by,
         },
     )
 

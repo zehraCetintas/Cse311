@@ -7,6 +7,7 @@ db.sqlite3
 __pycache__/
 # VS Code settings
 .vscode/
-.env# Test coverage
+.env
+# Test coverage
 .coverage
 htmlcov/

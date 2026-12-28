@@ -41,6 +41,16 @@ urlpatterns = [
         name="assign_course_instructor",
     ),
     path(
+        "faculty-head/instructors/<int:user_id>/approve/",
+        views.approve_instructor,
+        name="approve_instructor",
+    ),
+    path(
+        "faculty-head/instructors/<int:user_id>/reject/",
+        views.reject_instructor,
+        name="reject_instructor",
+    ),
+    path(
         "faculty-head/course/<int:course_id>/recalculate-lo-po/",
         views.recalculate_course_po_mappings,
         name="recalculate_course_po_mappings",

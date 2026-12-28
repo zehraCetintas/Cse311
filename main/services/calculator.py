@@ -1,4 +1,5 @@
 from main.models import Student, Course, ProgramOutcome, AssessmentToLO, LOToPO, StudentGrade
+from main.services.analytics import mark_courses_stale
 
 
 def ensure_default_assessment_lo_mappings(course):
@@ -44,6 +45,8 @@ def ensure_default_assessment_lo_mappings(course):
             )
         if defaults:
             AssessmentToLO.objects.bulk_create(defaults, ignore_conflicts=True)
+            # bulk_create sends no signals, so mark the course here.
+            mark_courses_stale([course.pk])
 
 class POCalculator:
     @staticmethod

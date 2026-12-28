@@ -108,12 +108,102 @@
     </div>
   </section>
 
+  {% if pending_instructors %}
+    <section class="card shadow-sm border-warning mb-4" id="pending-instructors">
+      <div class="card-header bg-white py-3">
+        <h2 class="h4 mb-0">Instructor registrations awaiting approval</h2>
+        <p class="small text-secondary mb-0 mt-1">Instructors can see student grades, so a new instructor account can log in only after you approve it.</p>
+      </div>
+      <div class="card-body">
+        <div class="table-responsive">
+          <table class="table align-middle mb-0">
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col">Email</th>
+                <th scope="col">Staff number</th>
+                <th scope="col">Registered</th>
+                <th scope="col" class="text-end">Decision</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for pending in pending_instructors %}
+                <tr>
+                  <td>{{ pending.get_full_name|default:pending.username }}</td>
+                  <td>{{ pending.email }}</td>
+                  <td>{{ pending.username }}</td>
+                  <td>{{ pending.date_joined|date:"d M Y H:i" }}</td>
+                  <td class="text-end">
+                    <div class="d-inline-flex gap-2">
+                      <form method="post" action="{% url 'approve_instructor' pending.pk %}">
+                        {% csrf_token %}
+                        <button type="submit" class="btn btn-success btn-sm">Approve</button>
+                      </form>
+                      <form method="post" action="{% url 'reject_instructor' pending.pk %}"
+                            onsubmit="return confirm('Reject and delete this instructor registration?');">
+                        {% csrf_token %}
+                        <button type="submit" class="btn btn-outline-danger btn-sm">Reject</button>
+                      </form>
+                    </div>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  {% endif %}
+
   <section class="card shadow-sm">
     <div class="card-header bg-white py-3">
       <h2 class="h4 mb-0">Course-to-Instructor Assignment Workspace</h2>
       <p class="small text-secondary mb-0 mt-1">Assign each department course to a registered instructor. An instructor may own multiple courses.</p>
     </div>
-    <div class="card-body">
+   <div class="card-body">
+     <form method="get" action="" class="row g-2 mb-3 align-items-end">
+  <div class="col-md-4">
+    <label for="q" class="form-label">Search Course</label>
+    <input type="text" id="q" name="q" value="{{ search_query|default:'' }}" class="form-control" placeholder="Course code or title...">
+  </div>
+
+  <div class="col-md-3">
+    <label for="instructor" class="form-label">Instructor</label>
+    <select id="instructor" name="instructor" class="form-select">
+      <option value="">All</option>
+      {% for inst in instructors %}
+        <option value="{{ inst.id }}" {% if instructor_filter|stringformat:"s" == inst.id|stringformat:"s" %}selected{% endif %}>
+          {{ inst.get_full_name|default:inst.username }}
+        </option>
+      {% endfor %}
+    </select>
+  </div>
+
+  <div class="col-md-2">
+    <label for="status" class="form-label">Status</label>
+    <select id="status" name="status" class="form-select">
+      <option value="">All</option>
+      <option value="compliant" {% if status_filter == "compliant" %}selected{% endif %}>Compliant</option>
+      <option value="incomplete" {% if status_filter == "incomplete" %}selected{% endif %}>Incomplete assessment weights</option>
+      <option value="unconfigured" {% if status_filter == "unconfigured" %}selected{% endif %}>No assessments configured</option>
+    </select>
+  </div>
+
+  <div class="col-md-3">
+    <label for="sort" class="form-label">Sort By</label>
+    <select id="sort" name="sort" class="form-select">
+      <option value="code_asc" {% if sort_by == "code_asc" %}selected{% endif %}>Course Code (A–Z)</option>
+      <option value="code_desc" {% if sort_by == "code_desc" %}selected{% endif %}>Course Code (Z–A)</option>
+      <option value="students_desc" {% if sort_by == "students_desc" %}selected{% endif %}>Students (Most First)</option>
+      <option value="students_asc" {% if sort_by == "students_asc" %}selected{% endif %}>Students (Fewest First)</option>
+    </select>
+  </div>
+
+  <div class="col-12 d-flex gap-2 mt-2">
+    <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+    <a href="?" class="btn btn-outline-secondary btn-sm">Reset</a>
+  </div>
+</form>
       <div class="table-responsive">
         <table class="table table-hover align-middle mb-0">
           <thead>
@@ -191,7 +281,7 @@
                 </td>
               </tr>
             {% empty %}
-              <tr><td colspan="7" class="text-center text-secondary py-4">No courses have been registered or imported.</td></tr>
+              <tr><td colspan="7" class="text-center text-secondary py-4">{% if search_query or instructor_filter or status_filter %}No courses match these filters. <a href="?">Show all courses</a>{% else %}No courses have been registered or imported.{% endif %}</td></tr>
             {% endfor %}
           </tbody>
         </table>

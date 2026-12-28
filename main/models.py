@@ -66,6 +66,11 @@ class LearningOutcome(models.Model):
     code = models.CharField(max_length=20)  # e.g., LO1, LO2
     description = models.TextField()
 
+    class Meta:
+        indexes = [
+            models.Index(fields=['course', 'code'], name='lo_course_code_idx'),
+        ]
+
     def __str__(self):
         return f"{self.course.code} - {self.code}"
 
@@ -157,3 +162,41 @@ class StudentGrade(models.Model):
 
     def __str__(self):
         return f"{self.student} - {self.assessment.name}: {self.score}"
+
+
+# 8. Precomputed PO scores (summary table, works like a materialized view)
+class StudentPOScore(models.Model):
+    """A student's PO score from one course, plus the weight it carries
+    when the course scores are combined into the overall PO score."""
+    student = models.ForeignKey(Student, on_delete=models.CASCADE, related_name='po_scores')
+    course = models.ForeignKey(Course, on_delete=models.CASCADE, related_name='student_po_scores')
+    program_outcome = models.ForeignKey(ProgramOutcome, on_delete=models.CASCADE, related_name='student_scores')
+    score = models.FloatField()
+    weight = models.FloatField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['student', 'course', 'program_outcome'],
+                name='unique_student_course_po_score',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['course', 'program_outcome'], name='po_score_course_po_idx'),
+        ]
+
+    def __str__(self):
+        return f"{self.student} - {self.course.code} - {self.program_outcome.code}: {self.score}"
+
+
+class CourseScoreState(models.Model):
+    """Tracks whether a course's rows in StudentPOScore are up to date.
+    version goes up on every change; the rows are fresh when
+    refreshed_version == version."""
+    course = models.OneToOneField(Course, on_delete=models.CASCADE, related_name='score_state')
+    version = models.PositiveIntegerField(default=1)
+    refreshed_version = models.PositiveIntegerField(default=0)
+    refreshed_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return f"{self.course.code}: v{self.version} (refreshed v{self.refreshed_version})"
